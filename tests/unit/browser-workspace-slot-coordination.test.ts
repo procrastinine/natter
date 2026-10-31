@@ -14,6 +14,7 @@ import {
   withBrowserWorkspaceSlotRound,
   withExclusiveBrowserWorkspaceSlots,
 } from '../../src/store/browser-workspace-slot-coordination'
+import { TestWebLockManager } from '../helpers/web-locks'
 
 const originalBroadcastChannel = globalThis.BroadcastChannel
 const originalLocks = Object.getOwnPropertyDescriptor(navigator, 'locks')
@@ -325,6 +326,209 @@ describe('browser workspace slot coordination', () => {
     }
   })
 
+  it.each(['granted', 'cancelled', 'disposed'] as const)(
+    'scopes opening demand to its pending admission until %s',
+    async (terminal) => {
+      const locks = new TestWebLockManager()
+      Object.defineProperty(navigator, 'locks', { configurable: true, value: locks })
+      const owner = installBrowserWorkspaceSlotCoordinator({ reconcile: async () => undefined })
+      const channel = FakeBroadcastChannel.instances[0]
+      if (!channel) throw new Error('slot channel missing')
+      let release!: () => void
+      const hold = new Promise<void>((resolve) => {
+        release = resolve
+      })
+      const holder = locks.request(
+        'natter:workspace-slot:natter',
+        { mode: 'exclusive' },
+        () => hold,
+      )
+      const controller = new AbortController()
+      const opening = withBrowserWorkspaceSlotOperation(
+        'natter',
+        {
+          kind: 'transient-probe',
+          run: async () => 'opened',
+        },
+        controller.signal,
+      )
+      void opening.catch(() => undefined)
+      const request = channel.messages.at(-1) as { requestId: string; senderId: string }
+      const reply = {
+        kind: 'access-blocked',
+        senderId: 'peer',
+        recipientId: request.senderId,
+        requestId: request.requestId,
+        roundId: 'current-round',
+        nonce: 'replacement',
+        sourceDatabaseName: 'natter',
+        destinationDatabaseName: 'natter-workspace-a',
+      }
+      const demands = () =>
+        channel.messages.filter(
+          (message) => (message as { kind: string }).kind === 'foreground-demand',
+        )
+      try {
+        channel.receive({ ...reply, requestId: 'other-request' })
+        channel.receive({ ...reply, recipientId: 'other-tab' })
+        channel.receive({ ...reply, sourceDatabaseName: 'natter-workspace-b' })
+        expect(demands()).toHaveLength(0)
+        channel.receive(reply)
+        expect(demands()).toEqual([
+          expect.objectContaining({ roundId: 'current-round', nonce: 'replacement' }),
+        ])
+        channel.receive({ ...reply, kind: 'quiesce', roundId: 'next-round' })
+        expect(demands()).toHaveLength(1)
+        if (terminal === 'granted') {
+          release()
+          await expect(opening).resolves.toBe('opened')
+        } else if (terminal === 'cancelled') {
+          controller.abort(new Error('OpeningCancelled'))
+          await expect(opening).rejects.toThrow('OpeningCancelled')
+        } else {
+          disposeBrowserWorkspaceSlotCoordinator(owner)
+          await expect(opening).rejects.toThrow('BrowserWorkspaceSlotCoordinatorDisposed')
+        }
+        channel.receive(reply)
+        channel.receive({ ...reply, kind: 'quiesce', roundId: 'late-round' })
+        expect(demands()).toHaveLength(1)
+      } finally {
+        release()
+        await holder
+        await opening.catch(() => undefined)
+        await awaitBrowserWorkspaceSlotCoordinatorIdle(owner)
+        disposeBrowserWorkspaceSlotCoordinator(owner)
+      }
+    },
+  )
+
+  it.each(['completed', 'cancelled', 'disposed'] as const)(
+    'withdraws a blocked reader and observes the exact round until %s',
+    async (terminal) => {
+      const locks = new TestWebLockManager()
+      Object.defineProperty(navigator, 'locks', { configurable: true, value: locks })
+      const owner = installBrowserWorkspaceSlotCoordinator({ reconcile: async () => undefined })
+      const channel = FakeBroadcastChannel.instances[0]
+      if (!channel) throw new Error('slot channel missing')
+      let releaseSource!: () => void
+      let releaseRound!: () => void
+      const source = locks.request(
+        'natter:workspace-slot:natter',
+        { mode: 'shared' },
+        () =>
+          new Promise<void>((resolve) => {
+            releaseSource = resolve
+          }),
+      )
+      const round = locks.request(
+        'natter:workspace-slot-round:blocked-round',
+        { mode: 'exclusive' },
+        () =>
+          new Promise<void>((resolve) => {
+            releaseRound = resolve
+          }),
+      )
+      const writerController = new AbortController()
+      const writer = locks.request(
+        'natter:workspace-slot:natter',
+        { mode: 'exclusive', signal: writerController.signal },
+        () => {
+          throw new Error('writer must stay pending')
+        },
+      )
+      void writer.catch(() => undefined)
+      const caller = new AbortController()
+      const run = vi.fn(async () => 'opened')
+      const opening = withBrowserWorkspaceSlotOperation(
+        'natter',
+        { kind: 'transient-probe', run },
+        caller.signal,
+      )
+      void opening.catch(() => undefined)
+      const request = channel.messages.at(-1) as { requestId: string; senderId: string }
+      try {
+        channel.receive({
+          kind: 'access-blocked',
+          senderId: 'peer',
+          recipientId: request.senderId,
+          requestId: request.requestId,
+          roundId: 'blocked-round',
+          nonce: 'replacement',
+          sourceDatabaseName: 'natter',
+          destinationDatabaseName: 'natter-workspace-a',
+        })
+        await vi.waitFor(async () => {
+          const pending = (await locks.query()).pending ?? []
+          expect(pending.filter(({ name }) => name === 'natter:workspace-slot:natter')).toEqual([
+            expect.objectContaining({ mode: 'exclusive' }),
+          ])
+          expect(
+            pending.some(({ name }) => name === 'natter:workspace-slot-round:blocked-round'),
+          ).toBe(true)
+        })
+        writerController.abort(new Error('MaintenancePreempted'))
+        await expect(writer).rejects.toThrow('MaintenancePreempted')
+        expect(run).not.toHaveBeenCalled()
+        if (terminal === 'completed') {
+          releaseRound()
+          await expect(opening).resolves.toBe('opened')
+          expect(run).toHaveBeenCalledOnce()
+          expect((await locks.query()).held).toEqual([
+            expect.objectContaining({ name: 'natter:workspace-slot:natter', mode: 'shared' }),
+          ])
+        } else if (terminal === 'cancelled') {
+          caller.abort(new Error('OpeningCancelled'))
+          await expect(opening).rejects.toThrow('OpeningCancelled')
+        } else {
+          disposeBrowserWorkspaceSlotCoordinator(owner)
+          await expect(opening).rejects.toThrow('BrowserWorkspaceSlotCoordinatorDisposed')
+        }
+      } finally {
+        writerController.abort()
+        releaseSource()
+        releaseRound()
+        await Promise.allSettled([source, round, writer, opening])
+        disposeBrowserWorkspaceSlotCoordinator(owner)
+      }
+    },
+  )
+
+  it('answers a late opener only with the current source round', async () => {
+    installBrowserWorkspaceSlotCoordinator({ reconcile: async () => undefined })
+    const channel = FakeBroadcastChannel.instances[0]
+    if (!channel) throw new Error('slot channel missing')
+    const request = {
+      kind: 'access-request',
+      senderId: 'opener',
+      requestId: 'request',
+      databaseName: 'natter',
+    }
+    channel.receive(request)
+    expect(channel.messages).toHaveLength(0)
+    await withBrowserWorkspaceSlotRound(
+      {
+        nonce: 'replacement',
+        sourceDatabaseName: 'natter',
+        destinationDatabaseName: 'natter-workspace-a',
+      },
+      async (quiesce) => {
+        quiesce()
+        const round = channel.messages.at(-1) as { roundId: string }
+        channel.receive({ ...request, databaseName: 'natter-workspace-b' })
+        expect(channel.messages).toHaveLength(1)
+        channel.receive(request)
+        expect(channel.messages.at(-1)).toMatchObject({
+          kind: 'access-blocked',
+          recipientId: 'opener',
+          requestId: 'request',
+          roundId: round.roundId,
+        })
+      },
+    )
+    channel.receive(request)
+    expect(channel.messages).toHaveLength(2)
+  })
+
   it.each(['before', 'during'] as const)(
     'reports foreground demand %s peer reconciliation without waiting for it to finish',
     async (when) => {
@@ -361,6 +565,7 @@ describe('browser workspace slot coordination', () => {
       await entering
       if (when === 'during') demand.abort()
       expect(channel.messages).toEqual([
+        expect.objectContaining({ kind: 'access-request', databaseName: 'natter' }),
         expect.objectContaining({ ...transition, kind: 'foreground-demand' }),
       ])
       finish()
@@ -444,7 +649,9 @@ describe('browser workspace slot coordination', () => {
     })
     await awaitBrowserWorkspaceSlotCoordinatorIdle(owner)
     expect(reconcile).not.toHaveBeenCalled()
-    expect(channel.messages).toEqual([])
+    expect(channel.messages).toEqual([
+      expect.objectContaining({ kind: 'access-request', databaseName: 'natter' }),
+    ])
   })
 
   it('ends peer quiescence at its round boundary while preparation remains owned', async () => {

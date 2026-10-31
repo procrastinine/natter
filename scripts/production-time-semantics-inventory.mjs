@@ -248,14 +248,15 @@ export const TEMPORAL_SEMANTIC_GROUPS = Object.freeze([
       'workspace database selection and required startup repair',
       'one browser workspace open attempt',
       'browser workspace database selection',
-      'The bootstrap authority aborts lock acquisition and cleanup; every changed-slot iteration releases its exact shared lease before retrying.',
-      'One selected slot lease per observed control-manifest revision; required repair reuses one selection grant and a current destination bypasses physical cleanup.',
-      'Selection repeats only after a changed active slot or activation sequence; required repair repeats only after disposition of the observed journal under selection.',
+      'The bootstrap authority aborts lock acquisition and cleanup; a blocked reader withdraws before foreground demand and caller/coordinator disposal cancels its exact round wait.',
+      'One selected slot lease per observed control-manifest revision and one pending admission per observed round; required repair reuses one selection grant and a current destination bypasses physical cleanup.',
+      'Selection repeats only after a changed active slot or activation sequence; blocked admission repeats only after the exact round ends; required repair repeats only after disposition of the observed journal under selection.',
       'none',
     ),
     {
       retryLoops: [
         'src/store/browser-workspace-database-selection.ts|selectBrowserWorkspaceDatabase|ForStatement|unbounded|1',
+        'src/store/browser-workspace-slot-coordination.ts|requestSharedBrowserWorkspaceSlot|ForStatement|unbounded|1',
         'src/store/browser-workspace-startup-repair.ts|ensureBrowserWorkspaceCurrentForSelection|ForStatement|unbounded|1',
       ],
     },

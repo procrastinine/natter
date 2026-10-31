@@ -329,6 +329,76 @@ test('manual provider Send survives compaction and Reload refreshes the missing 
   }
 })
 
+test('held provider discovery leaves saved messages, settings and navigation interactive', async ({
+  page,
+}) => {
+  const requests: CapturedRequest[] = []
+  await mockOpenRouterDiscovery(page, OR_CHAT_MODEL)
+  await mockChatCompletionsCapture(page, requests, ['Saved reply remains available.'])
+  await seedFirstRun(page, {
+    model: OR_CHAT_MODEL,
+    disablePrivacyFilter: false,
+    corsProxyUrl: '/_or_scrape',
+  })
+  await sendAndExpectAssistant(
+    page,
+    'Saved prompt remains available.',
+    'Saved reply remains available.',
+  )
+  const chatId = await firstChatId(page)
+  await openSettingsPanel(page)
+  let release!: () => void
+  const held = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  let requested = 0
+  await page.route('https://openrouter.ai/api/v1/models/**/endpoints', async (route) => {
+    requested += 1
+    await held
+    await route.fallback()
+  })
+  try {
+    await page.getByRole('button', { name: 'Reload providers', exact: true }).click()
+    await expect.poll(() => requested).toBeGreaterThan(0)
+    await expect(
+      page
+        .locator('[data-ui="message-body"]')
+        .filter({ hasText: 'Saved prompt remains available.' }),
+    ).toBeVisible()
+    await expect(
+      page
+        .locator('[data-ui="message-body"]')
+        .filter({ hasText: 'Saved reply remains available.' }),
+    ).toBeVisible()
+    await page.getByRole('button', { name: 'Open settings', exact: true }).click()
+    const settings = page.getByRole('dialog', { name: 'Global settings' })
+    await settings.getByRole('tab', { name: 'Appearance', exact: true }).click()
+    await settings.getByLabel('Color theme', { exact: true }).selectOption('light')
+    await expect(page.locator('html')).toHaveAttribute('data-theme', 'light')
+    await settings.getByRole('button', { name: 'Close settings', exact: true }).click()
+    await createChatAndOpen(page)
+    await page.locator(`[data-ui="chat-row-link"][href="#/chat/${chatId}"]`).click()
+    await expect(
+      page
+        .locator('[data-ui="message-body"]')
+        .filter({ hasText: 'Saved reply remains available.' }),
+    ).toBeVisible()
+    const beforeReload = requested
+    await page.clock.setFixedTime(Date.now() + 10 * 60 * 1000)
+    await page.reload()
+    await expect.poll(() => requested).toBeGreaterThan(beforeReload)
+    await expect(
+      page
+        .locator('[data-ui="message-body"]')
+        .filter({ hasText: 'Saved reply remains available.' }),
+    ).toBeVisible()
+    await page.getByRole('button', { name: 'Open settings', exact: true }).click()
+    await expect(page.getByRole('dialog', { name: 'Global settings' })).toBeVisible()
+  } finally {
+    release()
+  }
+})
+
 async function holdCompactionAdmissionOnReload(page: Page): Promise<void> {
   await page.addInitScript(() => {
     if (window.location.protocol === 'about:') return

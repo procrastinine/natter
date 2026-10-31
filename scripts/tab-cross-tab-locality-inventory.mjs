@@ -491,6 +491,20 @@ export const CONVERSATION_ROUTE_DELIVERY_LOCALITY = records(
 )
 
 export const WORKSPACE_SLOT_MESSAGE_LOCALITY = mergeRecords(
+  records(['access-request', 'access-blocked'], {
+    initiatingOwner: 'pending-shared-slot-admission-and-current-source-round',
+    durableScope: 'none-operation-owned-access-request',
+    lockTransactionScope: 'notification-outside-slot-admission-and-reconciliation',
+    localPresentationEffect: 'preserve-startup-or-reopen-demand',
+    crossTabPublication: 'request-id-recipient-and-exact-source-round-addressed',
+    forbiddenRemoteSteering: FORBID_REMOTE_STEERING,
+    activeStreamOwnership: 'no-stream-ownership-transfer',
+    expectedOtherTabBehavior:
+      'current-source-owner-answers-with-round-identity-only-still-pending-requester-emits-existing-foreground-demand',
+    status: 'observed',
+    evidence:
+      'browser-workspace-slot-coordination.test.ts covers request grant/cancellation/disposal, recipient/source isolation and completed-round replies; storage-reclamation.spec.ts opens a tab while a peer lease remains held.',
+  }),
   records(['quiesce'], {
     initiatingOwner: 'exact-slot-transition-coordinator',
     durableScope: 'one-journal-admitted-physical-slot-transition',

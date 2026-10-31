@@ -2881,6 +2881,32 @@
         "fixtureOwners": [],
         "processOwned": false
       }
+    },
+    {
+      "purpose": "fault-injection",
+      "mutationScope": {
+        "kind": "stores",
+        "targets": ["compactionStates"]
+      },
+      "cleanupRestoreObligation": "The native fixture owns the exact handle and transaction completion; isolated browser context teardown discards injected state.",
+      "publicUiCannotExpress": "Request compaction after setup while a synthetic unresponsive peer retains its source slot, so startup contention is deterministic without unrelated data churn.",
+      "siteIds": [
+        "tests/e2e/storage-reclamation.spec.ts::owner=test%3Aa%20new%20tab%20interrupts%20maintenance%20waiting%20for%20an%20unresponsive%20peer%20slot::operation=indexeddb.database.transaction::mode=readwrite::store=compactionStates::occurrence=1",
+        "tests/e2e/storage-reclamation.spec.ts::owner=test%3Aa%20new%20tab%20interrupts%20maintenance%20waiting%20for%20an%20unresponsive%20peer%20slot::operation=indexeddb.get::mode=readwrite::store=compactionStates::occurrence=1",
+        "tests/e2e/storage-reclamation.spec.ts::owner=test%3Aa%20new%20tab%20interrupts%20maintenance%20waiting%20for%20an%20unresponsive%20peer%20slot::operation=indexeddb.put::mode=readwrite::store=compactionStates::occurrence=1",
+        "tests/e2e/storage-reclamation.spec.ts::owner=test%3Aa%20new%20tab%20interrupts%20maintenance%20waiting%20for%20an%20unresponsive%20peer%20slot::operation=indexeddb.transaction.object-store::mode=readwrite::store=compactionStates::occurrence=1",
+        "tests/e2e/storage-reclamation.spec.ts::owner=test%3Aa%20new%20tab%20interrupts%20maintenance%20waiting%20for%20an%20unresponsive%20peer%20slot::operation=native-fixture.control::mode=fault-injection::store=%3Coperation-scope%3E::occurrence=1"
+      ],
+      "cleanupEvidence": {
+        "siteIds": [
+          "tests/e2e/storage-reclamation.spec.ts::owner=test%3Aa%20new%20tab%20interrupts%20maintenance%20waiting%20for%20an%20unresponsive%20peer%20slot::operation=fixture.native.control::mode=-::store=-::occurrence=1",
+          "tests/e2e/storage-reclamation.spec.ts::owner=test%3Aa%20new%20tab%20interrupts%20maintenance%20waiting%20for%20an%20unresponsive%20peer%20slot::operation=fixture.playwright-context-teardown::mode=-::store=-::occurrence=1"
+        ],
+        "fixtureOwners": [
+          "tests/e2e/storage-reclamation.spec.ts::owner=test%3Aa%20new%20tab%20interrupts%20maintenance%20waiting%20for%20an%20unresponsive%20peer%20slot"
+        ],
+        "processOwned": false
+      }
     }
   ]
 }

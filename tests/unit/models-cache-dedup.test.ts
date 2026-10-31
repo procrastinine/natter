@@ -16,11 +16,13 @@ import {
 } from '../../src/store/discovery-service'
 import { getCachedEndpoints, getCachedModels } from '../../src/store/models-cache'
 import { __resetWorkspaceRepositoryForTests } from '../../src/store/workspace-repository'
+import { runWorkspaceAction } from '../../src/store/workspace-runtime'
 import { ownBrowserWorkspaceSuite } from '../helpers/browser-workspace-suite'
 import {
   clearEndpointsCacheForProfile,
   clearModelsCacheForProfile,
 } from '../helpers/discovery-cache'
+import { TestWebLockManager } from '../helpers/web-locks'
 
 vi.mock('../../src/api/models', async () => {
   const actual = await vi.importActual<typeof ModelsModule>('../../src/api/models')
@@ -203,6 +205,95 @@ describe('unified model discovery single-flight', () => {
 
     expect(fetchModelsMock).toHaveBeenCalledOnce()
     expect(await getCachedModels(selected.id, query)).toBeUndefined()
+  })
+
+  it.each(['missing', 'stale'] as const)(
+    'coalesces endpoint refreshes whose callers captured the same %s baseline',
+    async (state) => {
+      const selected = await seedProfile()
+      let baseline = null
+      if (state === 'stale') {
+        fetchEndpointsMock.mockResolvedValueOnce(endpointsPayload('openai/gpt-5.4'))
+        const previous = await resolveEndpointsDiscovery(selected, 'openai/gpt-5.4')
+        await getDb().endpoints.update([selected.id, 'openai/gpt-5.4'], { fetchedAt: 0 })
+        baseline = { ...previous, fetchedAt: 0 }
+        fetchEndpointsMock.mockClear()
+      }
+      const gate = deferred<ReturnType<typeof endpointsPayload>>()
+      fetchEndpointsMock.mockReturnValue(gate.promise)
+      const options = {
+        expectedRevision: configurationRequestRevisionFor(selected, undefined),
+        apiKey: '',
+        baseline,
+      }
+      const pending = Array.from({ length: 8 }, () =>
+        resolveEndpointsDiscovery(selected, 'openai/gpt-5.4', options),
+      )
+      await vi.waitFor(() => expect(fetchEndpointsMock).toHaveBeenCalledOnce())
+      gate.resolve(endpointsPayload('openai/gpt-5.4'))
+      const rows = await Promise.all(pending)
+      expect(fetchEndpointsMock).toHaveBeenCalledOnce()
+      for (const row of rows) expect(row).toEqual(rows[0])
+    },
+  )
+
+  it('passes caller cancellation to endpoint discovery under an inherited authority', async () => {
+    const selected = await seedProfile()
+    const gate = deferred<ReturnType<typeof endpointsPayload>>()
+    fetchEndpointsMock.mockReturnValue(gate.promise)
+    await runWorkspaceAction('conversation-generation', async (authority) => {
+      const controller = new AbortController()
+      const pending = resolveEndpointsDiscovery(selected, 'openai/gpt-5.4', {
+        authority,
+        signal: controller.signal,
+      })
+      void pending.catch(() => undefined)
+      try {
+        await vi.waitFor(() => expect(fetchEndpointsMock).toHaveBeenCalledOnce())
+        controller.abort(new Error('CancelledDiscovery'))
+        expect(fetchEndpointsMock.mock.calls[0]?.[2]?.signal?.aborted).toBe(true)
+      } finally {
+        gate.resolve(endpointsPayload('openai/gpt-5.4'))
+        await pending.catch(() => undefined)
+      }
+      await expect(pending).rejects.toThrow('CancelledDiscovery')
+      expect(await getCachedEndpoints(selected.id, 'openai/gpt-5.4')).toBeUndefined()
+    })
+  })
+
+  it('cancels a queued inherited-authority discovery without waiting for the fetching peer', async () => {
+    const originalLocks = Object.getOwnPropertyDescriptor(navigator, 'locks')
+    const locks = new TestWebLockManager()
+    Object.defineProperty(navigator, 'locks', { configurable: true, value: locks })
+    const selected = await seedProfile()
+    const gate = deferred<ReturnType<typeof endpointsPayload>>()
+    fetchEndpointsMock.mockReturnValue(gate.promise)
+    const first = resolveEndpointsDiscovery(selected, 'openai/gpt-5.4')
+    try {
+      await vi.waitFor(() => expect(fetchEndpointsMock).toHaveBeenCalledOnce())
+      await runWorkspaceAction('conversation-generation', async (authority) => {
+        const controller = new AbortController()
+        const pending = resolveEndpointsDiscovery(selected, 'openai/gpt-5.4', {
+          authority,
+          signal: controller.signal,
+        })
+        void pending.catch(() => undefined)
+        await vi.waitFor(async () =>
+          expect((await locks.query()).pending).toContainEqual(
+            expect.objectContaining({ name: expect.stringContaining('discovery:') as string }),
+          ),
+        )
+        controller.abort(new Error('QueuedDiscoveryCancelled'))
+        await expect(pending).rejects.toThrow('QueuedDiscoveryCancelled')
+        expect(fetchEndpointsMock).toHaveBeenCalledOnce()
+        expect((await locks.query()).pending).toEqual([])
+      })
+    } finally {
+      gate.resolve(endpointsPayload('openai/gpt-5.4'))
+      await first
+      if (originalLocks) Object.defineProperty(navigator, 'locks', originalLocks)
+      else Reflect.deleteProperty(navigator, 'locks')
+    }
   })
 
   it('rejects endpoints discovery captured for an obsolete profile revision', async () => {

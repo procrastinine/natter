@@ -25,7 +25,25 @@ interface WorkspaceSlotForegroundDemandMessage extends BrowserWorkspaceSlotTrans
   readonly senderId: string
 }
 
-type WorkspaceSlotMessage = WorkspaceSlotQuiesceMessage | WorkspaceSlotForegroundDemandMessage
+interface WorkspaceSlotAccessRequestMessage {
+  readonly kind: 'access-request'
+  readonly senderId: string
+  readonly requestId: string
+  readonly databaseName: BrowserWorkspaceDatabaseName
+}
+
+interface WorkspaceSlotAccessBlockedMessage extends BrowserWorkspaceSlotTransition {
+  readonly kind: 'access-blocked'
+  readonly senderId: string
+  readonly recipientId: string
+  readonly requestId: string
+}
+
+type WorkspaceSlotMessage =
+  | WorkspaceSlotQuiesceMessage
+  | WorkspaceSlotForegroundDemandMessage
+  | WorkspaceSlotAccessRequestMessage
+  | WorkspaceSlotAccessBlockedMessage
 
 export interface BrowserWorkspaceSlotTransition {
   readonly roundId: string
@@ -62,10 +80,17 @@ interface BrowserWorkspaceSlotCoordinatorOwnerRecord {
   readonly disposalReason: Error
   inbound: Promise<void>
   outboundTransition: BrowserWorkspaceSlotTransition | null
+  readonly pendingAccess: Map<string, WorkspaceSlotAccess>
   channel: BroadcastChannel | null
   channelUnavailable: boolean
   storageListener: ((event: StorageEvent) => void) | null
   active: boolean
+}
+
+interface WorkspaceSlotAccess {
+  readonly databaseName: BrowserWorkspaceDatabaseName
+  readonly controller: AbortController
+  blockedBy: BrowserWorkspaceSlotTransition | null
 }
 
 interface WorkspaceSlotLockManager {
@@ -119,6 +144,7 @@ export function installBrowserWorkspaceSlotCoordinator(
     disposalReason: new Error('BrowserWorkspaceSlotCoordinatorDisposed'),
     inbound: Promise.resolve(),
     outboundTransition: null,
+    pendingAccess: new Map(),
     channel: null,
     channelUnavailable: false,
     storageListener: null,
@@ -137,6 +163,7 @@ export function disposeBrowserWorkspaceSlotCoordinator(
   if (coordinatorOwner !== owner) throw new Error('BrowserWorkspaceSlotCoordinatorOwnerMismatch')
   owner.active = false
   owner.outboundTransition = null
+  owner.pendingAccess.clear()
   coordinatorOwner = null
   owner.controller.abort(owner.disposalReason)
   const failures: unknown[] = []
@@ -221,15 +248,68 @@ function withBrowserWorkspacePhysicalSlotProbe<T>(
   if (signal?.aborted) return Promise.reject(signal.reason)
   const manager = slotLockManager()
   if (!manager) return operation()
-  return manager.request(
-    slotLockName(databaseName),
-    { mode: 'shared', ...(signal ? { signal } : {}) },
+  return requestSharedBrowserWorkspaceSlot(
+    manager,
+    databaseName,
     (lock) => {
       if (!lock) throw new Error('BrowserWorkspaceSlotProbeUnavailable')
       if (signal?.aborted) throw signal.reason
       return operation()
     },
+    signal,
   )
+}
+
+async function requestSharedBrowserWorkspaceSlot<T>(
+  manager: WorkspaceSlotLockManager,
+  databaseName: BrowserWorkspaceDatabaseName,
+  operation: (lock: Lock | null) => Promise<T> | T,
+  signal?: AbortSignal,
+): Promise<T> {
+  const owner = coordinatorOwner
+  if (!owner?.active) {
+    return manager.request(
+      slotLockName(databaseName),
+      { mode: 'shared', ...(signal ? { signal } : {}) },
+      operation,
+    )
+  }
+  const lifetime = signal
+    ? AbortSignal.any([signal, owner.controller.signal])
+    : owner.controller.signal
+  for (;;) {
+    lifetime.throwIfAborted()
+    const requestId = newId()
+    const access: WorkspaceSlotAccess = {
+      databaseName,
+      controller: new AbortController(),
+      blockedBy: null,
+    }
+    const admission = AbortSignal.any([lifetime, access.controller.signal])
+    const release = () => {
+      owner.pendingAccess.delete(requestId)
+      admission.removeEventListener('abort', release)
+    }
+    owner.pendingAccess.set(requestId, access)
+    admission.addEventListener('abort', release, { once: true })
+    try {
+      postSlotMessage({ kind: 'access-request', senderId, requestId, databaseName })
+      return await manager.request(
+        slotLockName(databaseName),
+        { mode: 'shared', signal: admission },
+        (lock) => {
+          release()
+          return operation(lock)
+        },
+      )
+    } catch (error) {
+      lifetime.throwIfAborted()
+      if (!access.blockedBy || error !== access.blockedBy) throw error
+      await observeBrowserWorkspaceSlotRound(access.blockedBy, lifetime, (round) => round.finished)
+    } finally {
+      release()
+    }
+  }
 }
 
 export async function tryWithBrowserWorkspaceSelectionGate<T>(
@@ -310,21 +390,20 @@ export async function acquireBrowserWorkspaceSlotLease(
     resolveReady = resolve
     rejectReady = reject
   })
-  const done = manager
-    .request<void>(
-      slotLockName(databaseName),
-      { mode: 'shared', ...(signal ? { signal } : {}) },
-      async (lock) => {
-        if (!lock) throw new Error('BrowserWorkspaceSlotSharedLockUnavailable')
-        if (signal?.aborted) throw signal.reason
-        resolveReady()
-        await hold
-      },
-    )
-    .catch((error: unknown) => {
-      rejectReady(error)
-      throw error
-    })
+  const done = requestSharedBrowserWorkspaceSlot<void>(
+    manager,
+    databaseName,
+    async (lock) => {
+      if (!lock) throw new Error('BrowserWorkspaceSlotSharedLockUnavailable')
+      if (signal?.aborted) throw signal.reason
+      resolveReady()
+      await hold
+    },
+    signal,
+  ).catch((error: unknown) => {
+    rejectReady(error)
+    throw error
+  })
   const lease: WorkspaceSlotLease = { databaseName, release, done, released: false }
   activeLease = lease
   try {
@@ -570,6 +649,28 @@ function receiveSlotMessage(
 ): void {
   if (!isSlotMessage(value) || value.senderId === senderId) return
   if (!owner.active || coordinatorOwner !== owner) return
+  if (value.kind === 'access-request') {
+    const transition = owner.outboundTransition
+    if (transition?.sourceDatabaseName === value.databaseName) {
+      postSlotMessage({
+        kind: 'access-blocked',
+        senderId,
+        recipientId: value.senderId,
+        requestId: value.requestId,
+        ...transition,
+      })
+    }
+    return
+  }
+  if (value.kind === 'access-blocked') {
+    const access = owner.pendingAccess.get(value.requestId)
+    if (value.recipientId === senderId && access?.databaseName === value.sourceDatabaseName) {
+      access.blockedBy = transitionFromMessage(value)
+      access.controller.abort(access.blockedBy)
+      postSlotMessage({ kind: 'foreground-demand', senderId, ...transitionFromMessage(value) })
+    }
+    return
+  }
   if (value.kind === 'foreground-demand') {
     const owned = owner.outboundTransition
     if (
@@ -581,6 +682,16 @@ function receiveSlotMessage(
       owner.lifecycle.preemptMaintenance()
     }
     return
+  }
+  let interruptedAccess = false
+  for (const access of owner.pendingAccess.values()) {
+    if (access.databaseName !== value.sourceDatabaseName) continue
+    access.blockedBy = transitionFromMessage(value)
+    access.controller.abort(access.blockedBy)
+    interruptedAccess = true
+  }
+  if (interruptedAccess) {
+    postSlotMessage({ kind: 'foreground-demand', senderId, ...transitionFromMessage(value) })
   }
   owner.inbound = owner.inbound
     .then(async () => {
@@ -641,10 +752,24 @@ function assertSlotCoordinatorOwnerActive(owner: BrowserWorkspaceSlotCoordinator
 
 function isSlotMessage(value: unknown): value is WorkspaceSlotMessage {
   if (!value || typeof value !== 'object') return false
-  const candidate = value as Partial<WorkspaceSlotMessage>
+  const candidate = value as Record<string, unknown>
+  if (typeof candidate.senderId !== 'string') return false
+  if (candidate.kind === 'access-request') {
+    return (
+      typeof candidate.requestId === 'string' &&
+      candidate.requestId.length > 0 &&
+      BROWSER_WORKSPACE_DATABASE_NAMES.includes(
+        candidate.databaseName as BrowserWorkspaceDatabaseName,
+      )
+    )
+  }
   return (
-    (candidate.kind === 'quiesce' || candidate.kind === 'foreground-demand') &&
-    typeof candidate.senderId === 'string' &&
+    (candidate.kind === 'quiesce' ||
+      candidate.kind === 'foreground-demand' ||
+      (candidate.kind === 'access-blocked' &&
+        typeof candidate.recipientId === 'string' &&
+        typeof candidate.requestId === 'string' &&
+        candidate.requestId.length > 0)) &&
     typeof candidate.roundId === 'string' &&
     candidate.roundId.length > 0 &&
     typeof candidate.nonce === 'string' &&
@@ -659,7 +784,9 @@ function isSlotMessage(value: unknown): value is WorkspaceSlotMessage {
   )
 }
 
-function transitionFromMessage(message: WorkspaceSlotMessage): BrowserWorkspaceSlotTransition {
+function transitionFromMessage(
+  message: BrowserWorkspaceSlotTransition,
+): BrowserWorkspaceSlotTransition {
   return {
     roundId: message.roundId,
     nonce: message.nonce,

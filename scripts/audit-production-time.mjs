@@ -542,9 +542,10 @@ const RETRY_LOOP_INVENTORY = {
   },
   'workspace-slot-revalidation': {
     rationale:
-      'Startup confirms the committed active slot under its shared lease, releasing that lease after a changed-slot observation. Required repair reuses one selection grant and repeats only after disposition of its observed journal; a current peer destination returns without physical cleanup. The attempt authority cancels lock acquisition and cleanup.',
+      'Startup confirms the committed active slot under its shared lease, releasing that lease after a changed-slot observation. A blocked reader withdraws before demanding maintenance preemption and readmits only after the exact observed round ends. Required repair reuses one selection grant and repeats only after disposition of its observed journal; a current peer destination returns without physical cleanup. The attempt authority cancels lock acquisition and cleanup.',
     ids: [
       'src/store/browser-workspace-database-selection.ts|selectBrowserWorkspaceDatabase|ForStatement|unbounded|1',
+      'src/store/browser-workspace-slot-coordination.ts|requestSharedBrowserWorkspaceSlot|ForStatement|unbounded|1',
       'src/store/browser-workspace-startup-repair.ts|ensureBrowserWorkspaceCurrentForSelection|ForStatement|unbounded|1',
     ],
   },

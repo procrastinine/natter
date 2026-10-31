@@ -97,14 +97,15 @@ async function resolveModelsDiscovery(
     profile,
     `models:${queryKey}`,
     options,
-    async (authority, target) => {
+    async (authority, target, signal) => {
       const revision = connectionDiscoveryRevisionKey(target.revision)
-      const cached = matchingRevision(
-        hasCapturedBaseline(options)
-          ? (options.baseline ?? undefined)
-          : await getCachedModels(profile.id, query, authority),
+      const cached = await resolveDiscoveryBaseline(
+        options,
         revision,
+        (row) => cacheSatisfiesRefresh(row.fetchedAt, MODELS_TTL_MS, options),
+        () => getCachedModels(profile.id, query, authority),
       )
+      signal.throwIfAborted()
       if (cacheSatisfiesRefresh(cached?.fetchedAt, MODELS_TTL_MS, options)) {
         requestConfigurationModelResolution()
         return cached as CachedModelsRow
@@ -118,13 +119,14 @@ async function resolveModelsDiscovery(
           },
           modelsQueryString(query),
           {
-            signal: authority.signal,
+            signal,
             ...(options.timeoutMs ? { timeoutMs: options.timeoutMs } : {}),
           },
         )
       } catch (error) {
         throw new DiscoveryResolutionError(error, cached)
       }
+      signal.throwIfAborted()
       const row: CachedModelsRow = {
         profileId: target.profile.id,
         profileRevision: revision,
@@ -162,14 +164,15 @@ export async function resolveEndpointsDiscovery(
     profile,
     `endpoints:${modelId}`,
     options,
-    async (authority, target) => {
+    async (authority, target, signal) => {
       const revision = connectionDiscoveryRevisionKey(target.revision)
-      const cached = matchingRevision(
-        hasCapturedBaseline(options)
-          ? (options.baseline ?? undefined)
-          : await getCachedEndpoints(target.profile.id, modelId, authority),
+      const cached = await resolveDiscoveryBaseline(
+        options,
         revision,
+        (row) => cacheSatisfiesRefresh(row.fetchedAt, ENDPOINTS_TTL_MS, options),
+        () => getCachedEndpoints(target.profile.id, modelId, authority),
       )
+      signal.throwIfAborted()
       if (cacheSatisfiesRefresh(cached?.fetchedAt, ENDPOINTS_TTL_MS, options)) {
         return cached as CachedEndpointsRow
       }
@@ -182,13 +185,14 @@ export async function resolveEndpointsDiscovery(
           },
           modelId,
           {
-            signal: authority.signal,
+            signal,
             ...(options.timeoutMs ? { timeoutMs: options.timeoutMs } : {}),
           },
         )
       } catch (error) {
         throw new DiscoveryResolutionError(error, cached)
       }
+      signal.throwIfAborted()
       const row: CachedEndpointsRow = {
         profileId: target.profile.id,
         profileRevision: revision,
@@ -225,14 +229,15 @@ export async function resolvePrivacyDiscovery(
     profile,
     `privacy:${modelId}`,
     options,
-    async (authority, target) => {
+    async (authority, target, signal) => {
       const revision = connectionDiscoveryRevisionKey(target.revision)
-      const cached = matchingRevision(
-        hasCapturedBaseline(options)
-          ? (options.baseline ?? undefined)
-          : await getCachedPrivacyPolicy(target.profile.id, modelId, authority),
+      const cached = await resolveDiscoveryBaseline(
+        options,
         revision,
+        (row) => cacheSatisfiesRefresh(row.fetchedAt, privacyCacheTtl(row), options),
+        () => getCachedPrivacyPolicy(target.profile.id, modelId, authority),
       )
+      signal.throwIfAborted()
       const cachedPayload = cached ? readCachedPrivacyPayload(cached.payload) : null
       const hasPolicies = cachedPayload ? Object.keys(cachedPayload.policies).length > 0 : false
       const ttl = hasPolicies ? PRIVACY_POLICY_TTL_MS : EMPTY_PRIVACY_POLICY_RETRY_MS
@@ -242,12 +247,13 @@ export async function resolvePrivacyDiscovery(
       let result: Awaited<ReturnType<typeof fetchPrivacyScrape>>
       try {
         result = await fetchPrivacyScrape({ proxy: options.proxy }, modelId, {
-          signal: authority.signal,
+          signal,
           ...(options.timeoutMs ? { timeoutMs: options.timeoutMs } : {}),
         })
       } catch (error) {
         throw new DiscoveryResolutionError(error, cached)
       }
+      signal.throwIfAborted()
       const fetchedAt = nextDiscoveryFetchedAt(cached)
       const policies =
         Object.keys(result.raw.policies).length === 0 && hasPolicies && cachedPayload
@@ -301,17 +307,22 @@ async function runDiscoveryResolution<Row>(
   resolve: (
     authority: WorkspaceWriteAuthority,
     target: ConnectionDiscoverySnapshot,
+    signal: AbortSignal,
   ) => Promise<Row>,
 ): Promise<Row> {
   const execute = async (authority: WorkspaceWriteAuthority) => {
+    const signal = options.signal
+      ? AbortSignal.any([authority.signal, options.signal])
+      : authority.signal
+    signal.throwIfAborted()
     const target = options.expectedRevision
       ? expectedDiscoveryTarget(profile, options)
       : await readConnectionDiscoverySnapshot(profile.id, authority)
     if (!target) throw new Error(`DiscoveryProfileMissing:${profile.id}`)
     return withCoordinationLock(
       discoveryLockName(authority, target.revision, discriminator),
-      () => resolve(authority, target),
-      { signal: authority.signal },
+      () => resolve(authority, target, signal),
+      { signal },
     )
   }
   if (options.authority) return execute(options.authority)
@@ -322,8 +333,23 @@ async function runDiscoveryResolution<Row>(
   )
 }
 
-function hasCapturedBaseline(options: DiscoveryRefreshOptions<unknown>): boolean {
-  return Object.hasOwn(options, 'baseline')
+async function resolveDiscoveryBaseline<Row extends { profileRevision: string; fetchedAt: number }>(
+  options: DiscoveryRefreshOptions<Row>,
+  revision: string,
+  satisfiesRefresh: (row: Row) => boolean,
+  readCurrent: () => Promise<Row | undefined>,
+): Promise<Row | undefined> {
+  const captured = matchingRevision(options.baseline ?? undefined, revision)
+  if (captured && satisfiesRefresh(captured)) return captured
+  const current = matchingRevision(await readCurrent(), revision)
+  return !captured || (current && current.fetchedAt > captured.fetchedAt) ? current : captured
+}
+
+function privacyCacheTtl(row: CachedPrivacyPolicyRow): number {
+  const policies = readCachedPrivacyPayload(row.payload)?.policies
+  return policies && Object.keys(policies).length > 0
+    ? PRIVACY_POLICY_TTL_MS
+    : EMPTY_PRIVACY_POLICY_RETRY_MS
 }
 
 async function publishDiscoveryRow(

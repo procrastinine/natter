@@ -205,7 +205,7 @@ describe('tab and cross-tab locality audit', () => {
     )
   })
 
-  it('owns both slot messages exactly and rejects omitted, invented, or unowned variants', () => {
+  it('owns all slot messages exactly and rejects omitted, invented, or unowned variants', () => {
     const surface = localitySourceFacts.surfaceFacts.find(
       ({ id }) => id === 'workspace-slot-message',
     )
@@ -215,7 +215,27 @@ describe('tab and cross-tab locality audit', () => {
         .sort((left, right) => left.variant.localeCompare(right.variant)),
     ).toEqual([
       {
+        owner: 'receiveSlotMessage',
+        variant: 'access-blocked',
+        confidence: 'type-assignable',
+      },
+      {
+        owner: 'requestSharedBrowserWorkspaceSlot',
+        variant: 'access-request',
+        confidence: 'type-assignable',
+      },
+      {
         owner: 'receiveSlotMessage.onForegroundDemand',
+        variant: 'foreground-demand',
+        confidence: 'type-assignable',
+      },
+      {
+        owner: 'receiveSlotMessage',
+        variant: 'foreground-demand',
+        confidence: 'type-assignable',
+      },
+      {
+        owner: 'receiveSlotMessage',
         variant: 'foreground-demand',
         confidence: 'type-assignable',
       },
@@ -244,6 +264,8 @@ describe('tab and cross-tab locality audit', () => {
     expect(report.structurallyValid).toBe(false)
     expect(report.problems).toEqual(
       expect.arrayContaining([
+        'workspace-slot-message variants: missing access-blocked',
+        'workspace-slot-message variants: missing access-request',
         'workspace-slot-message variants: missing foreground-demand',
         'workspace-slot-message variants: unclassified invented-demand',
         'initiating-owner paths: missing src/store/browser-workspace-slot-coordination.ts',

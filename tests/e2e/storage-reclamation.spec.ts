@@ -507,6 +507,77 @@ async function injectCompactionCatchupBurst(
   )
 }
 
+test('a new tab interrupts maintenance waiting for an unresponsive peer slot', async ({
+  page,
+}, testInfo) => {
+  testInfo.setTimeout(60_000)
+  await clearIndexedDb(page)
+  await seedFirstRun(page)
+  const chatId = await seedLinearChat(page, {
+    messageCount: 8,
+    chatId: 'maintenance-opening-chat',
+    title: 'Opening during maintenance',
+  })
+  const before = await readWorkspaceControlSnapshot(page)
+  const latch = await page.context().newPage()
+  await latch.route('**/__maintenance-latch__', (route) =>
+    route.fulfill({
+      contentType: 'text/html',
+      body: '<!doctype html><title>Unresponsive peer</title>',
+    }),
+  )
+  await latch.goto('/__maintenance-latch__')
+  const source = await queueBrowserLock(
+    latch,
+    workspaceSlotLock(before.activeDatabaseName),
+    'shared',
+  )
+  await expect.poll(() => browserLockState(latch, source)).toMatchObject({ acquired: true })
+  let opening: Page | undefined
+  try {
+    await latch.evaluate(
+      async ({ databaseName, debt }) => {
+        await globalThis.__natterNativeStorageFixture.control(
+          { purpose: 'fault-injection' },
+          async (db, request) => {
+            const tx = db.transaction('compactionStates', 'readwrite')
+            const store = tx.objectStore('compactionStates')
+            const state = (await request(store.get(databaseName))) as WorkspaceCompactionSnapshot
+            await request(
+              store.put({
+                ...state,
+                knownReclaimableBytes: debt,
+                requestRevision: state.requestRevision + 1,
+              }),
+            )
+          },
+        )
+      },
+      { databaseName: before.activeDatabaseName, debt: COMPACTION_DEBT_BYTES },
+    )
+    await page.reload()
+    await expect
+      .poll(() => navigatorLockSnapshot(latch))
+      .toMatchObject({
+        pending: expect.arrayContaining([workspaceSlotLock(before.activeDatabaseName)]),
+      })
+    opening = await page.context().newPage()
+    await opening.goto(`/#/chat/${chatId}`)
+    await opening.bringToFront()
+    await expect(opening.locator('[data-ui="chat-title-label"]')).toHaveText(
+      'Opening during maintenance',
+    )
+    await waitForWorkspaceRunning(opening)
+    await opening.getByRole('button', { name: 'Open settings', exact: true }).click()
+    await expect(opening.getByRole('dialog')).toBeVisible()
+    expect(await browserLockState(latch, source)).toMatchObject({ acquired: true })
+  } finally {
+    await releaseBrowserLock(latch, source)
+    await opening?.close()
+    await latch.close()
+  }
+})
+
 test('compaction retains one copy through row and byte deferrals and rejects completed peer rounds', async ({
   page,
 }, testInfo) => {

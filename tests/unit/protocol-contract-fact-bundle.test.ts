@@ -490,7 +490,12 @@ describe('production protocol fact bundle', () => {
     const slotRootId = 'src/store/browser-workspace-slot-coordination.ts#WorkspaceSlotMessage|kind'
     const slotMessages = discoveredUnion(bundle, slotRootId)
     const slotLocality = localitySurface(bundle, 'workspace-slot-message')
-    expect(slotMessages.variants).toEqual(['foreground-demand', 'quiesce'])
+    expect(slotMessages.variants).toEqual([
+      'access-blocked',
+      'access-request',
+      'foreground-demand',
+      'quiesce',
+    ])
     expect(slotLocality.variants).toEqual(slotMessages.variants)
     expect(siteIds(slotLocality.constructorSites)).toEqual(siteIds(slotMessages.constructorSites))
     expect(unions.entries.find(({ id }) => id === slotRootId)).toMatchObject({
