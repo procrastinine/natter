@@ -41,6 +41,7 @@ import {
   type DiscoveryCachePutResult,
   prepareDiscoveryPayload,
   putDiscoveryCacheRow,
+  readDiscoveryCacheRow,
   seedEmptyDiscoveryCacheState,
 } from '../../src/store/discovery-cache-storage'
 import {
@@ -140,6 +141,36 @@ describe('models-cache', () => {
     await putCachedModels('P1', { supportedParameters: ['tools'] }, { one: 1 }, 1000)
     const miss = await getCachedModels('P1', { supportedParameters: ['tools', 'response_format'] })
     expect(miss).toBeUndefined()
+  })
+
+  it('skips stale catalog bodies and treats unreadable cached metadata as a miss', async () => {
+    const database = getDb()
+    const key: [string, string] = ['P1', modelsCacheKey({})]
+    await putCachedModels('P1', {}, { data: [{ id: 'test/reasoning' }] }, 1000)
+    const stored = await database.models.get(key)
+    if (!stored) throw new Error('Expected a catalog cache row')
+    const observedRead = vi.fn()
+    database.discoveryPayloads.hook.reading.subscribe(observedRead)
+    try {
+      await database.transaction(
+        'r',
+        [database.models, database.discoveryPayloadMetadata, database.discoveryPayloads],
+        async (tx) => {
+          expect(
+            await readDiscoveryCacheRow(tx, 'models', key, 'unrelated-revision'),
+          ).toBeUndefined()
+        },
+      )
+      expect(observedRead).not.toHaveBeenCalled()
+    } finally {
+      database.discoveryPayloads.hook.reading.unsubscribe(observedRead)
+    }
+    await database.discoveryPayloads.update(stored.payloadId, { canonicalJson: '{' })
+    await expect(getCachedModels('P1', {})).resolves.toBeUndefined()
+    await putCachedModels('P1', {}, { data: [{ id: 'test/refreshed-reasoning' }] }, 2000)
+    await expect(getCachedModels('P1', {})).resolves.toMatchObject({
+      payload: { data: [{ id: 'test/refreshed-reasoning' }] },
+    })
   })
 
   it('putCachedModels publishes one scoped discovery invalidation', async () => {

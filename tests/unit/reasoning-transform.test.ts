@@ -94,6 +94,19 @@ describe('buildReasoning via toChatCompletions', () => {
     expect(wire.reasoning).toEqual({ enabled: true, max_tokens: 8000 })
   })
 
+  it('uses only the active override when a preset retains an effort and a budget', () => {
+    const saved = makeSettings({ mode: 'effort', effort: 'high', maxTokens: 8000 })
+    expect(transform(saved).reasoning).toEqual({ enabled: true, effort: 'high' })
+    const reasoning = saved.reasoning
+    expect(transform({ ...saved, reasoning: { ...reasoning, mode: 'budget' } }).reasoning).toEqual({
+      enabled: true,
+      max_tokens: 8000,
+    })
+    expect(transform({ ...saved, reasoning: { ...reasoning, mode: 'enabled' } }).reasoning).toEqual(
+      { enabled: true },
+    )
+  })
+
   it('summary rides along on enabled-derived modes', () => {
     const settings = makeSettings({ mode: 'enabled', summary: 'detailed' })
     const wire = transform(settings)

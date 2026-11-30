@@ -734,6 +734,7 @@ function presetLifecycleTransaction(
   if (operationKind === 'chat-preset.save') {
     return physicalStorageTables(
       ...CHAT_ROW_LINKED_TRANSACTION_CAPABILITY.tableNames,
+      ...CONFIGURATION_PRESET_CATALOG_TRANSACTION_CAPABILITY.tableNames,
       'presets',
       'profiles',
     )
@@ -778,7 +779,10 @@ function assertPresetLifecycleOperationReceipt(
   const presetChanged = receipt.next !== receipt.previous
   const chatChanged = receipt.chat.mutation === 'write'
   const linkedChatsChanged = receipt.writtenChatIds.length > 0
-  const catalogExpected = presetChanged && operationKind !== 'chat-preset.save'
+  const catalogExpected =
+    presetChanged &&
+    (operationKind !== 'chat-preset.save' ||
+      receipt.previous?.connectionProfileId !== receipt.next?.connectionProfileId)
   const removedTargetLinks = new Set(receipt.chats?.links.removedLinkIds ?? [])
   if (input.chatId) {
     assertChatConfigurationOperationReceipt(input.chatId, chatChanged, receipt.chat)
@@ -7073,18 +7077,6 @@ async function saveChatPreset(
           }),
         )
       }
-      if (preset.connectionProfileId !== profileId) {
-        return semanticOperationExecution(
-          { kind: 'invalid', reason: 'preset-profile-mismatch' } as const,
-          presetLifecycleOperationReceipt(operationKind, command.presetId, {
-            previous: preset,
-            next: preset,
-            presetReadRequests: 1,
-            profileReadRequests: 1,
-            chat: unchangedChat,
-          }),
-        )
-      }
       if (!profile) {
         return semanticOperationExecution(
           { kind: 'missing', entity: 'profile', id: profileId } as const,
@@ -7108,15 +7100,29 @@ async function saveChatPreset(
           }),
         )
       }
-      const nextPreset: ChatPreset = {
-        ...preset,
-        settings: withProfileApiDefaults(
-          normalizeChatSettings(structuredClone(command.settings)),
-          profile,
-        ),
-        updatedAt: command.now,
+      if (chat && (chat.presetId !== preset.id || chat.settings.profileId !== profileId)) {
+        return semanticOperationExecution(
+          { kind: 'conflict', reason: 'link-changed' } as const,
+          presetLifecycleOperationReceipt(operationKind, command.presetId, {
+            previous: preset,
+            next: preset,
+            presetReadRequests: 1,
+            profileReadRequests: 1,
+            chat: unchangedChat,
+          }),
+        )
       }
+      const nextPreset = configuredPreset(
+        preset,
+        { connectionProfileId: profileId, settings: command.settings },
+        profile,
+        command.now,
+      )
       const links = await replaceLinkedSemanticByteOwner(tx, 'presets', nextPreset, preset)
+      const catalog =
+        preset.connectionProfileId !== profileId
+          ? await applyConfigurationPresetCatalogProjectionTransition(tx, preset, nextPreset)
+          : undefined
       const chatReceipt =
         chat && command.chatModel
           ? await selectedChatConfigurationTransition(
@@ -7153,6 +7159,7 @@ async function saveChatPreset(
           presetReadRequests: 1,
           profileReadRequests: 1,
           links,
+          ...(catalog ? { catalog } : {}),
           chat: chatReceipt,
         }),
       )

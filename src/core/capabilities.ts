@@ -25,6 +25,7 @@ import type {
   ChatSettings,
   EffortLevel,
   ModelEndpoint,
+  ReasoningCapability,
   SamplingKey,
   VerbosityLevel,
 } from './types'
@@ -34,6 +35,7 @@ export interface EffectiveCapability {
   supportedParameters: Set<string>
   // Narrowed enum values from the quirks registry.
   allowedEffort: readonly EffortLevel[]
+  reasoning?: ReasoningCapability
   allowedVerbosity: readonly VerbosityLevel[]
   // Numeric caps across retained endpoints.
   contextLength?: number
@@ -82,7 +84,11 @@ export interface EffectiveCapabilityAccumulator {
 
 export function createEffectiveCapabilityAccumulator(
   modelId: string,
-  opts: { strict?: boolean; architecture?: ModelEndpoint['architecture'] } = {},
+  opts: {
+    strict?: boolean
+    architecture?: ModelEndpoint['architecture']
+    reasoning?: ReasoningCapability
+  } = {},
 ): EffectiveCapabilityAccumulator {
   const strict = opts.strict === true
   const supportedParameters = new Set<string>()
@@ -125,19 +131,24 @@ export function createEffectiveCapabilityAccumulator(
     },
     add(endpoint) {
       if (finished) throw new Error('EffectiveCapabilityAccumulatorFinished')
+      const parameters = endpoint.supported_parameters
+      const supportsReasoningEffort = parameters.includes('reasoning_effort')
       if (strict) {
         if (endpointCount === 0) {
-          for (const parameter of endpoint.supported_parameters) {
+          for (const parameter of parameters) {
             supportedParameters.add(parameter)
           }
+          if (supportsReasoningEffort) supportedParameters.add('reasoning')
         } else {
-          const next = new Set(endpoint.supported_parameters)
+          const next = new Set(parameters)
+          if (supportsReasoningEffort) next.add('reasoning')
           for (const parameter of supportedParameters) {
             if (!next.has(parameter)) supportedParameters.delete(parameter)
           }
         }
       } else {
-        for (const parameter of endpoint.supported_parameters) supportedParameters.add(parameter)
+        for (const parameter of parameters) supportedParameters.add(parameter)
+        if (supportsReasoningEffort) supportedParameters.add('reasoning')
       }
       for (const modality of endpoint.architecture?.input_modalities ?? []) {
         inputModalities.add(modality)
@@ -172,7 +183,8 @@ export function createEffectiveCapabilityAccumulator(
       applyParameterQuirks(supportedParameters, quirks)
       const cap: EffectiveCapability = {
         supportedParameters,
-        allowedEffort: allowedEffortFor(modelId),
+        allowedEffort: resolveReasoningEfforts(modelId, opts.reasoning),
+        ...(opts.reasoning ? { reasoning: opts.reasoning } : {}),
         allowedVerbosity: allowedVerbosityFor(modelId),
         inputModalities,
         outputModalities,
@@ -209,6 +221,27 @@ export function createEffectiveCapabilityAccumulator(
   }
 }
 
+function resolveReasoningEfforts(
+  modelId: string,
+  reasoning?: ReasoningCapability,
+  descriptorEfforts?: readonly EffortLevel[],
+): readonly EffortLevel[] {
+  const known = reasoning?.efforts ?? descriptorEfforts
+  const supported = allowedEffortFor(modelId)
+  const efforts = supported.length === 0 ? supported : (known ?? supported)
+  return reasoning?.canDisable === false ? efforts.filter((effort) => effort !== 'none') : efforts
+}
+
+export function effectiveReasoningEffort<T extends EffortLevel>(
+  effort: EffortLevel | undefined,
+  allowed: readonly T[],
+): T | undefined {
+  if (effort === undefined || allowed.length === 0) return undefined
+  return (
+    allowed.find((choice) => choice === effort) ?? pickClosestEnum(effort, allowed, FULL_EFFORT)
+  )
+}
+
 // Resolve capabilities from a set of /endpoints rows (OpenRouter). The
 // default is the UNION (upper bound) — the UI renders every control some
 // retained provider could answer for. Providers that don't support a field
@@ -239,7 +272,12 @@ export function effectiveCapabilityFromDescriptor(
   applyParameterQuirks(supportedParameters, q)
   const cap: EffectiveCapability = {
     supportedParameters,
-    allowedEffort: descriptor.reasoningEfforts ?? allowedEffortFor(modelId),
+    allowedEffort: resolveReasoningEfforts(
+      modelId,
+      descriptor.reasoning,
+      descriptor.reasoningEfforts,
+    ),
+    ...(descriptor.reasoning ? { reasoning: descriptor.reasoning } : {}),
     allowedVerbosity: allowedVerbosityFor(modelId),
     inputModalities,
     outputModalities,
@@ -349,12 +387,8 @@ export function validateChatSettings(
   let nextReasoning = stored.reasoning
   if (stored.reasoning.effort !== undefined) {
     const allowed = cap.allowedEffort
-    if (allowed.length > 0 && !allowed.includes(stored.reasoning.effort)) {
-      const replacement = pickClosestEnum<EffortLevel>(
-        stored.reasoning.effort,
-        allowed,
-        FULL_EFFORT,
-      )
+    const replacement = effectiveReasoningEffort(stored.reasoning.effort, allowed)
+    if (replacement !== undefined && replacement !== stored.reasoning.effort) {
       issues.push({
         kind: 'clamped-enum',
         field: 'reasoning.effort',
@@ -364,28 +398,48 @@ export function validateChatSettings(
       })
       nextReasoning = { ...stored.reasoning, effort: replacement }
       changed = true
-    } else if (allowed.length === 0 && cap.quirks.adaptiveReasoningOnly) {
-      // Adaptive-only: drop effort entirely so the request is clean.
+    } else if (
+      allowed.length === 0 &&
+      (cap.reasoning?.efforts || cap.quirks.adaptiveReasoningOnly)
+    ) {
       const { effort: _effort, ...rest } = stored.reasoning
-      nextReasoning = rest
+      nextReasoning = stored.reasoning.mode === 'effort' ? { ...rest, mode: 'default' } : rest
       issues.push({
         kind: 'dropped-param',
         field: 'reasoning.effort',
-        reason: 'model uses adaptive reasoning; effort ignored',
+        reason: 'reasoning effort is unavailable for the current route',
         previous: stored.reasoning.effort,
       })
       changed = true
     }
   }
 
-  if (stored.reasoning.mode === 'off' && stored.model && !reasoningToggleableFor(stored.model)) {
-    nextReasoning = { ...nextReasoning, mode: 'enabled' }
+  if (
+    stored.reasoning.mode === 'off' &&
+    (cap.reasoning?.canDisable === false || (stored.model && !reasoningToggleableFor(stored.model)))
+  ) {
+    const mode = cap.reasoning ? 'default' : 'enabled'
+    nextReasoning = { ...nextReasoning, mode }
     issues.push({
       kind: 'clamped-enum',
       field: 'reasoning.mode',
       reason: 'model requires reasoning; off is not supported',
       previous: stored.reasoning.mode,
-      replacement: 'enabled',
+      replacement: mode,
+    })
+    changed = true
+  }
+
+  if (
+    (stored.reasoning.mode === 'budget' && cap.reasoning?.supportsBudget === false) ||
+    (stored.reasoning.mode === 'enabled' && cap.reasoning?.defaultEnabled === true)
+  ) {
+    nextReasoning = { ...nextReasoning, mode: 'default' }
+    issues.push({
+      kind: 'dropped-param',
+      field: 'reasoning.mode',
+      reason: 'reasoning override is unavailable for the current route',
+      previous: stored.reasoning.mode,
     })
     changed = true
   }
@@ -493,9 +547,9 @@ export function validateChatSettings(
 // the global superset is closest to the original, so "xhigh" clamped
 // against [low, medium, high] lands on "high", not "low".
 function pickClosestEnum<T extends string>(
-  previous: T,
+  previous: string,
   allowed: readonly T[],
-  superset: readonly T[],
+  superset: readonly string[],
 ): T {
   const idxPrev = superset.indexOf(previous)
   if (idxPrev < 0) {

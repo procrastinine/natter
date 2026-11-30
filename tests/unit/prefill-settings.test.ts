@@ -62,19 +62,29 @@ function plan(
 }
 
 describe('effective prefill plan', () => {
-  it('does not offer compatibility patches for an explicitly unsupported Gemini model', () => {
-    const result = plan(
-      settings({
-        model: 'google/gemini-3.6-flash',
-        reasoning: { ...cloneDefaultChatSettings().reasoning, mode: 'enabled' },
-      }),
-    )
-    expect(result).toMatchObject({
-      availability: 'unsupported',
-      basis: 'model-quirk',
-      continueStrategy: 'prompt',
-      semanticRetry: 'never',
-    })
+  it('uses prompt Continue for newer Gemini models on native and gateway routes', () => {
+    for (const model of [
+      'google/gemini-3.6-flash',
+      'google/gemini-3.8-flash',
+      'google/gemini-4-neon',
+    ]) {
+      for (const kind of ['google', 'openrouter'] as const) {
+        const result = plan(
+          settings({
+            model,
+            reasoning: { ...cloneDefaultChatSettings().reasoning, mode: 'enabled' },
+          }),
+          capability(),
+          profile(kind),
+        )
+        expect(result).toMatchObject({
+          availability: 'unsupported',
+          basis: 'model-quirk',
+          continueStrategy: 'prompt',
+          semanticRetry: 'never',
+        })
+      }
+    }
   })
 
   it('recommends only the visible settings change for toggleable OSS prefill', () => {

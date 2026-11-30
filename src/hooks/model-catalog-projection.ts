@@ -108,6 +108,8 @@ export function projectModelCatalog(input: {
     modelId,
     endpointDiscoveryEnabled,
     liveEntry,
+    openRouterReasoning:
+      profile?.kind === 'openrouter' && liveEntry?.id === modelId ? liveEntry.reasoning : undefined,
     modelAvailable,
   })
   const effectiveRouting =
@@ -259,9 +261,13 @@ function resolveRequestCapability(input: {
   endpointDiscoveryEnabled: boolean
   liveEntry: ModelListEntry | null
   modelAvailable: boolean | null
+  openRouterReasoning: ModelListEntry['reasoning']
 }): CapabilityDescriptor | undefined {
   const { profile, modelId, endpointDiscoveryEnabled, liveEntry, modelAvailable } = input
   if (profile?.kind === 'nanogpt' && liveEntry) return nanoGptCatalogCapability(liveEntry)
+  if (profile?.kind === 'openrouter' && endpointDiscoveryEnabled && input.openRouterReasoning) {
+    return { supportedParameters: [], streaming: 'supported', reasoning: input.openRouterReasoning }
+  }
   if (!profile || !modelId || endpointDiscoveryEnabled) return undefined
   if (profile.kind === 'llama-server' && modelAvailable === false) return undefined
   const merged: CapabilityDescriptor = { ...resolveBundledCapability(profile, modelId) }

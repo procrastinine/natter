@@ -122,6 +122,7 @@ interface ResolveRequestCapabilityInput {
 export interface AssistantRequestFacts {
   readonly settings: ChatSettings
   readonly capability?: CapabilityDescriptor
+  readonly catalogCapability?: CapabilityDescriptor
   readonly contextFacts: MessageContextRouteFacts
   readonly privacyFacts: ResolvedPrivacyFacts
   readonly preflightPrivacy: ResolvePrivacyForSendResult
@@ -151,7 +152,9 @@ async function resolveRequestCapability(
   const { profile, modelId } = input
   if (!modelId) return undefined
   if (profile.kind === 'openrouter') {
-    return undefined
+    const rows = await input.resources.readModels(modelCatalogQueryForConnectionKind(profile.kind))
+    const reasoning = rows?.find((row) => row.id === modelId)?.reasoning
+    return reasoning ? { supportedParameters: [], streaming: 'supported', reasoning } : undefined
   }
   if (profile.kind === 'nanogpt') {
     const live = await input.resources.readModels(modelCatalogQueryForConnectionKind(profile.kind))
@@ -359,7 +362,9 @@ export async function resolveAssistantRequestFacts(
       resources: input.resources,
       ...(input.signal ? { signal: input.signal } : {}),
     }),
-    input.capabilities || !storedSettings.model || input.connection.kind === 'openrouter'
+    input.capabilities ||
+    !storedSettings.model ||
+    (input.connection.kind === 'openrouter' && storedSettings.reasoning.mode === 'default')
       ? Promise.resolve(input.capabilities)
       : resolveRequestCapability({
           profile: input.connection,
@@ -382,7 +387,9 @@ export async function resolveAssistantRequestFacts(
     filter: preflightPrivacy.filter,
     providerWire: preflightPrivacy.wire,
   })
-  const capability = suppliedCapability ?? initialRouting.requestCapability
+  const capability =
+    initialRouting.requestCapability ??
+    (input.connection.kind === 'openrouter' && !input.capabilities ? undefined : suppliedCapability)
   const settings = capability
     ? validateChatSettings(
         storedSettings,
@@ -396,7 +403,7 @@ export async function resolveAssistantRequestFacts(
           profile: input.connection,
           settings,
           contextFacts,
-          ...(capability ? { capability } : {}),
+          ...(suppliedCapability ? { capability: suppliedCapability } : {}),
           descriptor: preflightPrivacy.descriptor ?? privacyFacts.descriptor,
           filter: preflightPrivacy.filter,
           providerWire: preflightPrivacy.wire,
@@ -405,6 +412,7 @@ export async function resolveAssistantRequestFacts(
   return {
     settings,
     ...(capability ? { capability } : {}),
+    ...(suppliedCapability ? { catalogCapability: suppliedCapability } : {}),
     contextFacts,
     privacyFacts,
     preflightPrivacy,
@@ -561,7 +569,7 @@ async function prepareAssistantRequestPlanInternal(
       profile: input.connection,
       settings,
       contextFacts: facts.contextFacts,
-      ...(requestCapability ? { capability: requestCapability } : {}),
+      ...(facts.catalogCapability ? { capability: facts.catalogCapability } : {}),
       descriptor: finalDescriptor,
       filter: privacyPlan.privacy.filter,
       providerWire: privacyPlan.privacy.wire,
@@ -608,16 +616,13 @@ function refineAssistantRequestFacts(input: {
     profile: input.connection,
     settings: sourceSettings,
     contextFacts: input.facts.contextFacts,
-    ...(input.facts.capability ? { capability: input.facts.capability } : {}),
+    ...(input.facts.catalogCapability ? { capability: input.facts.catalogCapability } : {}),
     descriptor,
     filter: input.privacy.filter,
     providerWire: input.privacy.wire,
   })
   assertEndpointAvailability(initialRouting)
-  const capability =
-    input.connection.kind === 'openrouter'
-      ? initialRouting.requestCapability
-      : input.facts.capability
+  const capability = initialRouting.requestCapability
   const settings = capability
     ? validateChatSettings(
         sourceSettings,
@@ -630,7 +635,7 @@ function refineAssistantRequestFacts(input: {
         profile: input.connection,
         settings,
         contextFacts: input.facts.contextFacts,
-        ...(capability ? { capability } : {}),
+        ...(input.facts.catalogCapability ? { capability: input.facts.catalogCapability } : {}),
         descriptor,
         filter: input.privacy.filter,
         providerWire: input.privacy.wire,
@@ -639,6 +644,7 @@ function refineAssistantRequestFacts(input: {
   return {
     settings,
     ...(capability ? { capability } : {}),
+    ...(input.facts.catalogCapability ? { catalogCapability: input.facts.catalogCapability } : {}),
     contextFacts: input.facts.contextFacts,
     privacyFacts: input.facts.privacyFacts,
     preflightPrivacy: {

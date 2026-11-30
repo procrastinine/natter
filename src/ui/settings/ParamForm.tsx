@@ -20,12 +20,13 @@ import {
   isResponsesCapable,
   isTextCompletionsCapable,
 } from '../../core/api-choice'
-import type { EffectiveCapability } from '../../core/capabilities'
+import { type EffectiveCapability, effectiveReasoningEffort } from '../../core/capabilities'
 import type { ChatSettingsFieldPatch } from '../../core/chat-metadata'
 import type { PrefillPlan } from '../../core/effective-endpoint-routing'
 import { type HostedToolProvider, isOpenAiDirectProfile } from '../../core/provider-hosted-tools'
 import {
   emitsEncryptedReasoningFor,
+  geminiNativeThinkingLevelsFor,
   reasoningToggleableFor,
   responsesSupportFor,
 } from '../../core/quirks'
@@ -365,7 +366,12 @@ export function ParamForm({
   // so the Generation tab stays focused on knobs the model layer cares about.
   return (
     <div data-ui="param-form">
-      <ReasoningSection chat={chat} capability={capability} />
+      <ReasoningSection
+        chat={chat}
+        capability={capability}
+        routeKind={assistantRouteKind}
+        connectionKind={connectionKind}
+      />
       <VerbositySection chat={chat} capability={capability} />
       <HostedToolsSection
         chat={chat}
@@ -1040,7 +1046,17 @@ function SamplingSection({
   )
 }
 
-function ReasoningSection({ chat, capability }: { chat: Chat; capability: EffectiveCapability }) {
+function ReasoningSection({
+  chat,
+  capability,
+  routeKind,
+  connectionKind,
+}: {
+  chat: Chat
+  capability: EffectiveCapability
+  routeKind: AssistantRouteContract['kind'] | null
+  connectionKind: ConnectionKind
+}) {
   const { run: runConfigurationWrite } = usePresentationInteraction(configurationWriteInteraction, {
     observePending: false,
   })
@@ -1049,21 +1065,41 @@ function ReasoningSection({ chat, capability }: { chat: Chat; capability: Effect
     capability.supportedParameters.has('thinking') ||
     capability.supportedParameters.has('include_reasoning')
   if (!hasReasoning) return null
+  const router = connectionKind === 'openrouter' || connectionKind === 'nanogpt'
+  if (
+    connectionKind === 'nanogpt' &&
+    routeKind === 'anthropic-messages' &&
+    !capability.supportedParameters.has('thinking')
+  )
+    return null
   const adaptiveOnly = capability.quirks.adaptiveReasoningOnly === true
-  const effortChoices = adaptiveOnly ? [] : capability.allowedEffort
+  const nativeThinkingLevels =
+    routeKind === 'gemini-generate' && geminiNativeThinkingLevelsFor(chat.settings.model)
+  const effortChoices =
+    adaptiveOnly || (routeKind === 'anthropic-messages' && router) ? [] : capability.allowedEffort
   const supportsReasoning =
     capability.supportedParameters.has('reasoning') ||
     capability.supportedParameters.has('thinking')
-  const supportsBudget = supportsReasoning && !adaptiveOnly
+  const supportsBudget =
+    supportsReasoning &&
+    !adaptiveOnly &&
+    !nativeThinkingLevels &&
+    (capability.reasoning?.supportsBudget ?? true)
   // Models in the P.7 reasoning-required list reject `reasoning.enabled:
   // false` outright (or accept it silently while still emitting reasoning
   // tokens). Hide the "off" mode so the UI doesn't offer a setting that
   // 400s on the wire.
-  const reasoningToggleable = chat.settings.model
-    ? reasoningToggleableFor(chat.settings.model)
-    : true
+  const reasoningToggleable =
+    capability.reasoning?.canDisable !== false && reasoningToggleableFor(chat.settings.model)
   const modes = (['default', 'off', 'enabled', 'effort', 'budget'] as const).filter((m) => {
     if (m === 'off') return reasoningToggleable
+    if (m === 'enabled') {
+      return (
+        !nativeThinkingLevels &&
+        capability.reasoning?.defaultEnabled !== true &&
+        (connectionKind !== 'nanogpt' || routeKind !== 'responses')
+      )
+    }
     if (m === 'effort') return effortChoices.length > 0
     if (m === 'budget') return supportsBudget
     return true
@@ -1074,6 +1110,10 @@ function ReasoningSection({ chat, capability }: { chat: Chat; capability: Effect
       ? 'Enabled uses adaptive thinking. Budget uses a fixed token cap.'
       : null
   const r = chat.settings.reasoning
+  const activeMode = modes.some((mode) => mode === r.mode) ? r.mode : 'default'
+  const activeEffort = effectiveReasoningEffort(r.effort, effortChoices)
+  const modeDefaultEffort = capability.reasoning?.defaultEffort
+  const showSummary = !router || routeKind === 'responses'
   const updateReasoning = (patch: Partial<typeof r>) => {
     const fields = Object.entries(patch)
     runConfigurationWrite({
@@ -1091,26 +1131,29 @@ function ReasoningSection({ chat, capability }: { chat: Chat; capability: Effect
         ),
     })
   }
+  if (modes.length < 2 && !showSummary) return null
   return (
     <section data-ui="settings-section" data-ui-section="reasoning">
       <h3>Reasoning</h3>
-      <div data-ui="field-group" data-ui-field>
-        <span>Mode {modeInfo ? <InfoDisclosure title={modeInfo} /> : null}</span>
-        <div data-ui="segmented">
-          {modes.map((m) => (
-            <Button
-              key={m}
-              type="button"
-              data-ui="segmented-option"
-              aria-pressed={r.mode === m}
-              onClick={() => updateReasoning({ mode: m })}
-            >
-              {m}
-            </Button>
-          ))}
+      {modes.length > 1 ? (
+        <div data-ui="field-group" data-ui-field>
+          <span>Mode {modeInfo ? <InfoDisclosure title={modeInfo} /> : null}</span>
+          <div data-ui="segmented">
+            {modes.map((m) => (
+              <Button
+                key={m}
+                type="button"
+                data-ui="segmented-option"
+                aria-pressed={activeMode === m}
+                onClick={() => updateReasoning({ mode: m })}
+              >
+                {m === 'default' && modeDefaultEffort ? `default (${modeDefaultEffort})` : m}
+              </Button>
+            ))}
+          </div>
         </div>
-      </div>
-      {r.mode === 'effort' && effortChoices.length > 0 ? (
+      ) : null}
+      {activeMode === 'effort' && effortChoices.length > 0 ? (
         <div data-ui="field-group" data-ui-field>
           <span>Effort</span>
           <div data-ui="segmented">
@@ -1119,7 +1162,7 @@ function ReasoningSection({ chat, capability }: { chat: Chat; capability: Effect
                 key={e}
                 type="button"
                 data-ui="segmented-option"
-                aria-pressed={r.effort === e}
+                aria-pressed={activeEffort === e}
                 onClick={() => updateReasoning({ effort: e })}
               >
                 {e}
@@ -1128,14 +1171,14 @@ function ReasoningSection({ chat, capability }: { chat: Chat; capability: Effect
           </div>
         </div>
       ) : null}
-      {r.mode === 'budget' && supportsBudget ? (
+      {activeMode === 'budget' && supportsBudget ? (
         <ReasoningBudgetControl
           chatId={chat.id}
           max={capability.maxCompletionTokens ?? 32000}
           value={r.maxTokens}
         />
       ) : null}
-      <ReasoningSummaryControl chat={chat} capability={capability} />
+      {showSummary ? <ReasoningSummaryControl chat={chat} capability={capability} /> : null}
     </section>
   )
 }

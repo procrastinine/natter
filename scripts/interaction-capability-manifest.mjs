@@ -20,9 +20,9 @@ export const INTERACTION_REVIEW_BASELINE = Object.freeze({
   exactSiteCount: 885,
   sourceCount: 61,
   exactSiteIdSha256: '553e2724cda1ec70bf42e984f9559f4276a588f37716fb1ea4355dacee6c887a',
-  sourceFactSha256: '5adda0b2aeb663be74172f1d316edb08dbdd0ca6b1953cfea142a76f8e43fa09',
+  sourceFactSha256: '41224045e2618022c0f1d03204f4535af7d5d8ac53afe363c71977ea72ca53d4',
   presentationDefinitionSha256: '149f270b61a932f0ff2c6459725df46c9abc50fc7b9e793436e6b388d0a3b767',
-  interactionOutcomeSha256: '271c1dce8c79a6ea25357d12841f7aee0eea128c16659b7a7c8d5ebe3d822472',
+  interactionOutcomeSha256: '67ef65ecffad054515129357580d070d482f2d65ed63c397f8ed6cfe5686aeb6',
   disposition:
     'Any source interaction or analyzed handler-fact drift reopens classification review before the baseline may be updated.',
 })

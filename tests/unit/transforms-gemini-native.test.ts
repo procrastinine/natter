@@ -221,6 +221,35 @@ describe('toGeminiNative — thinkingConfig (Gemini 3)', () => {
     }
   })
 
+  it('uses the current Gemini native level subsets without a budget or deprecated samplers', () => {
+    const cases = [
+      { model: 'gemini-3.8-flash', effort: 'minimal', expected: 'low' },
+      { model: 'gemini-4-carbon', effort: 'xhigh', expected: 'high' },
+      { model: 'gemini-4-argon', effort: 'xhigh', expected: 'high' },
+      { model: 'gemini-4-neon', effort: 'xhigh', expected: 'xhigh' },
+      { model: 'gemini-4-hydrogen', effort: 'xhigh', expected: 'xhigh' },
+    ] as const
+    for (const { model, effort, expected } of cases) {
+      const base = settings()
+      const { wire } = toGeminiNative(
+        {
+          ...base,
+          model,
+          sampling: { temperature: 0.2, top_p: 0.9, top_k: 40 },
+          maxCompletionTokens: 4096,
+          reasoning: { ...base.reasoning, mode: 'effort', effort, maxTokens: 1024 },
+        },
+        [user('u1', 'hi')],
+      )
+      expect(wire.generationConfig?.thinkingConfig).toMatchObject({ thinkingLevel: expected })
+      expect(wire.generationConfig?.thinkingConfig).not.toHaveProperty('thinkingBudget')
+      expect(wire.generationConfig).toHaveProperty('maxOutputTokens', 4096)
+      for (const key of ['temperature', 'topP', 'topK']) {
+        expect(wire.generationConfig).not.toHaveProperty(key)
+      }
+    }
+  })
+
   it('mode:"off" → thinkingLevel:"minimal" on Gemini 3', () => {
     const { wire } = toGeminiNative(
       settings({

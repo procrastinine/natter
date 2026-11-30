@@ -17,6 +17,7 @@ import type {
   ModelEndpoint,
   ModelListEntry,
   PercentileBucket,
+  ReasoningCapability,
 } from '../core/types'
 import { normalizeDataPolicy } from './privacy-scrape'
 
@@ -56,6 +57,35 @@ function asBoolean(v: unknown): boolean | undefined {
 function asEfforts(v: unknown): EffortLevel[] | undefined {
   const names = asStringArray(v)
   return names && FULL_EFFORT.filter((effort) => names.includes(effort))
+}
+
+function openRouterReasoningCapability(value: unknown): ReasoningCapability | undefined {
+  const reasoning = asRecord(value)
+  if (!reasoning) return undefined
+  const defaultEffort = FULL_EFFORT.find((effort) => effort === reasoning.default_effort)
+  const mandatory = asBoolean(reasoning.mandatory)
+  const defaultEnabled =
+    asBoolean(reasoning.default_enabled) ?? (mandatory === true ? true : undefined)
+  return {
+    efforts:
+      reasoning.supported_efforts === null
+        ? FULL_EFFORT
+        : (asEfforts(reasoning.supported_efforts) ?? []),
+    supportsBudget: reasoning.supports_max_tokens === true,
+    ...(defaultEffort !== undefined ? { defaultEffort } : {}),
+    ...(defaultEnabled !== undefined ? { defaultEnabled } : {}),
+    ...(mandatory !== undefined ? { canDisable: !mandatory } : {}),
+  }
+}
+
+export function readOpenRouterModelReasoning(
+  raw: unknown,
+  modelId: string,
+): ReasoningCapability | undefined {
+  const data = asRecord(raw)?.data
+  if (!Array.isArray(data)) return undefined
+  const model: unknown = data.find((row) => asRecord(row)?.id === modelId)
+  return openRouterReasoningCapability(asRecord(model)?.reasoning)
 }
 
 function nanoGptPricing(
@@ -343,6 +373,10 @@ export function normalizeModelsResponse(raw: unknown, kind?: ConnectionKind): Mo
     const id = asString(obj.id)
     if (!id) continue
     const entry: ModelListEntry = { id }
+    if (kind === 'openrouter') {
+      const reasoning = openRouterReasoningCapability(obj.reasoning)
+      if (reasoning) entry.reasoning = reasoning
+    }
     const slug = asString(obj.canonical_slug)
     if (slug) entry.canonicalSlug = slug
     const name = asString(obj.name)
@@ -389,6 +423,7 @@ export function normalizeModelsResponse(raw: unknown, kind?: ConnectionKind): Mo
     if (sp) entry.supportedParameters = sp
     if (kind === 'nanogpt') {
       const features = asRecord(obj.capabilities) ?? {}
+      const reasoningEfforts = asEfforts(obj.reasoning_efforts)
       if (features.pdf_upload === true && !entry.architecture?.inputModalities?.includes('file')) {
         entry.architecture = {
           ...entry.architecture,
@@ -396,13 +431,13 @@ export function normalizeModelsResponse(raw: unknown, kind?: ConnectionKind): Mo
         }
       }
       const serviceTiers = asStringArray(obj.supported_service_tiers)
-      entry.supportedParameters = nanoGptParameters(features)
+      entry.supportedParameters = nanoGptParameters({ ...features, reasoningEfforts })
       if (serviceTiers?.length) entry.supportedParameters.push('service_tier')
       entry.nanogpt = {
         aliases: asStringArray(obj.aliases) ?? [],
         available: obj.available !== false,
         maxOutputTokens: asPositiveNumber(obj.max_output_tokens),
-        reasoningEfforts: asEfforts(obj.reasoning_efforts),
+        reasoningEfforts,
         serviceTiers,
         subscriptionIncluded: asBoolean(asRecord(obj.subscription)?.included),
         speechVoice: asStringArray(asRecord(obj.supported_parameters)?.voices)?.[0],

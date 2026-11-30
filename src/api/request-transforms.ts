@@ -16,7 +16,7 @@
 //   wired in Phase 7 yet — this just reserves the shape so later phases don't
 //   have to retouch transform callers.)
 
-import { samplingParameterWireKey } from '../core/capabilities'
+import { effectiveReasoningEffort, samplingParameterWireKey } from '../core/capabilities'
 import { anthropicWireCitations, responsesWireAnnotations } from '../core/content-annotations'
 import { createAppliedMessageView } from '../core/continuation-content'
 import type { PrefillPlan } from '../core/effective-endpoint-routing'
@@ -42,6 +42,7 @@ import {
 } from '../core/provider-tool-context'
 import {
   adjustGpt54SamplingGate,
+  geminiNativeThinkingLevelsFor,
   quirksFor,
   reasoningVisibilityPolicyFromQuirks,
 } from '../core/quirks'
@@ -602,10 +603,9 @@ export function toChatCompletions(
     settings.reasoning.summary,
   )
   if (gate('reasoning')) {
-    const reasoning = buildReasoning(
-      settings,
-      opts.nanoGpt || opts.reasoning.carrier === 'openrouter-reasoning-details',
-    )
+    const routerReasoning =
+      opts.nanoGpt || opts.reasoning.carrier === 'openrouter-reasoning-details'
+    const reasoning = buildReasoning(settings, routerReasoning, opts.nanoGpt !== true)
     if (reasoning) {
       wire.reasoning = reasoning
       reasoningVisibilityEvidence = openAiReasoningVisibilityEvidence(
@@ -857,13 +857,16 @@ function toWireProviderPrefs(
 function buildReasoning(
   settings: ChatSettings,
   allowIndependentDisplay = false,
+  allowSummary = true,
 ): Record<string, unknown> | undefined {
   const reasoning = settings.reasoning
   if (reasoning.mode === 'default') {
     if (!allowIndependentDisplay) return undefined
     const body: Record<string, unknown> = {}
     if (reasoning.exclude) body.exclude = true
-    else if (reasoning.summary && reasoning.summary !== 'off') body.summary = reasoning.summary
+    else if (allowSummary && reasoning.summary && reasoning.summary !== 'off') {
+      body.summary = reasoning.summary
+    }
     return Object.keys(body).length > 0 ? body : undefined
   }
   if (reasoning.mode === 'off') {
@@ -871,14 +874,13 @@ function buildReasoning(
     // (Claude 4.7 adaptive) need this form to actually stand down.
     return { enabled: false }
   }
-  // Build the body from whichever knobs are set. `enabled: true` is
-  // always emitted for non-default, non-off modes so the provider knows
-  // reasoning is wanted. Summary and exclude ride along independently.
   const body: Record<string, unknown> = { enabled: true }
-  if (reasoning.effort !== undefined) body.effort = reasoning.effort
-  if (reasoning.maxTokens !== undefined) body.max_tokens = reasoning.maxTokens
+  if (reasoning.mode === 'effort' && reasoning.effort !== undefined) body.effort = reasoning.effort
+  if (reasoning.mode === 'budget' && reasoning.maxTokens !== undefined)
+    body.max_tokens = reasoning.maxTokens
   if (reasoning.exclude) body.exclude = true
-  else if (reasoning.summary && reasoning.summary !== 'off') body.summary = reasoning.summary
+  else if (allowSummary && reasoning.summary && reasoning.summary !== 'off')
+    body.summary = reasoning.summary
   return body
 }
 
@@ -1061,7 +1063,11 @@ export function toResponses(
     settings.reasoning.summary,
   )
   if (gate('reasoning')) {
-    const reasoningBody = buildResponsesReasoning(settings, opts.allowOpenRouterExtensions === true)
+    const reasoningBody = buildResponsesReasoning(
+      settings,
+      opts.allowOpenRouterExtensions === true,
+      opts.reasoning.producerBridge === 'nanogpt',
+    )
     if (reasoningBody) {
       wire.reasoning = reasoningBody
       reasoningVisibilityEvidence = openAiReasoningVisibilityEvidence(
@@ -1129,6 +1135,7 @@ export function toResponses(
 function buildResponsesReasoning(
   settings: ChatSettings,
   allowOpenRouterExtensions: boolean,
+  nanoGpt: boolean,
 ): ResponsesRequestWire['reasoning'] | undefined {
   const r = settings.reasoning
   if (r.mode === 'default') {
@@ -1142,7 +1149,12 @@ function buildResponsesReasoning(
   }
   const body: NonNullable<ResponsesRequestWire['reasoning']> = {}
   if (allowOpenRouterExtensions) body.enabled = true
-  if (r.effort !== undefined) body.effort = r.effort
+  if (r.effort !== undefined && (r.mode === 'effort' || (!allowOpenRouterExtensions && !nanoGpt))) {
+    body.effort = r.effort
+  }
+  if (allowOpenRouterExtensions && r.mode === 'budget' && r.maxTokens !== undefined) {
+    body.max_tokens = r.maxTokens
+  }
   if (allowOpenRouterExtensions && r.exclude) body.exclude = true
   else if (r.summary && r.summary !== 'off') body.summary = r.summary
   return Object.keys(body).length > 0 ? body : undefined
@@ -1812,37 +1824,15 @@ const BUDGET_TABLE_GEMINI_2_5_FLASH_LITE: Partial<Record<EffortLevel, number>> =
   max: 24576,
 }
 
-type GeminiFamily =
-  | 'gemini-3-pro'
-  | 'gemini-3-flash'
-  | 'gemini-2.5-pro'
-  | 'gemini-2.5-flash'
-  | 'gemini-2.5-flash-lite'
-  | null
+type GeminiFamily = 'gemini-2.5-pro' | 'gemini-2.5-flash' | 'gemini-2.5-flash-lite' | null
 
-// Detect Gemini family for thinking-config branching. Per Google's thinking
-// docs:
-//   - Gemini 3.x uses `thinkingLevel` (enum): Pro = low/med/high;
-//     Flash/Flash-Lite = minimal/low/med/high.
-//   - Gemini 2.5 uses `thinkingBudget` (int); Pro can't disable, Flash can
-//     disable via 0, Flash-Lite can't disable (floor 512).
-// Gemini 3 Flash-Lite intentionally shares the Flash enum path; for 2.5,
-// check `flash-lite` before `flash` since the former's slug also matches
-// the latter's prefix.
-function geminiFamily(modelId: string): GeminiFamily {
+function geminiBudgetFamily(modelId: string): GeminiFamily {
   const slash = modelId.indexOf('/')
   const stripped = (slash >= 0 ? modelId.slice(slash + 1) : modelId).toLowerCase()
-  if (/^gemini-3(?:[.-]\d+)?-pro(?:$|-)/u.test(stripped)) return 'gemini-3-pro'
-  if (/^gemini-3(?:[.-]\d+)?-flash(?:$|-)/u.test(stripped)) return 'gemini-3-flash'
   if (stripped.startsWith('gemini-2.5-flash-lite')) return 'gemini-2.5-flash-lite'
   if (stripped.startsWith('gemini-2.5-flash')) return 'gemini-2.5-flash'
   if (stripped.startsWith('gemini-2.5-pro')) return 'gemini-2.5-pro'
   return null
-}
-
-function isGemini3(modelId: string): boolean {
-  const fam = geminiFamily(modelId)
-  return fam === 'gemini-3-pro' || fam === 'gemini-3-flash'
 }
 
 export function toGeminiNative(
@@ -1903,10 +1893,12 @@ export function toGeminiNative(
   }
 
   const generationConfig: GenerationConfig = {}
-  if (settings.sampling.temperature !== undefined)
-    generationConfig.temperature = settings.sampling.temperature
-  if (settings.sampling.top_p !== undefined) generationConfig.topP = settings.sampling.top_p
-  if (settings.sampling.top_k !== undefined) generationConfig.topK = settings.sampling.top_k
+  if (!quirksFor(modelId).dropsSamplingParams) {
+    if (settings.sampling.temperature !== undefined)
+      generationConfig.temperature = settings.sampling.temperature
+    if (settings.sampling.top_p !== undefined) generationConfig.topP = settings.sampling.top_p
+    if (settings.sampling.top_k !== undefined) generationConfig.topK = settings.sampling.top_k
+  }
   if (settings.maxCompletionTokens !== undefined && settings.maxCompletionTokens >= 0) {
     // -1 is the local "unlimited" sentinel; never send it on the wire.
     // Matches the chat-completions gate above.
@@ -1994,31 +1986,25 @@ function buildThinkingConfig(
 ): ThinkingConfig | undefined {
   const r = settings.reasoning
   const out: ThinkingConfig = {}
-  const family = geminiFamily(modelId)
+  const levels = geminiNativeThinkingLevelsFor(modelId)
+  const family = geminiBudgetFamily(modelId)
   // `includeThoughts` flips on whenever the user wants a visible summary —
   // that's `settings.reasoning.summary !== 'off'`. When undefined, defer to
   // the provider's default (don't emit includeThoughts).
   if (!r.exclude && r.summary && r.summary !== 'off') out.includeThoughts = true
 
-  if (r.mode === 'off') {
-    // Per Google thinking docs: only Gemini 2.5 Flash supports disabling
-    // (thinkingBudget: 0). Gemini 3 Pro / 2.5 Pro / 2.5 Flash-Lite CANNOT
-    // be disabled — emit nothing (provider default) rather than an invalid
-    // value. Gemini 3 Flash soft-disables via thinkingLevel: 'minimal'.
-    if (family === 'gemini-2.5-flash') {
-      out.thinkingBudget = 0
-    } else if (family === 'gemini-3-flash') {
-      out.thinkingLevel = 'minimal'
-    }
-    // else: 'off' has no valid wire representation — leave unset so the
-    // provider uses its default (which is typically dynamic/high anyway).
+  if (levels) {
+    const choice =
+      r.mode === 'off' && levels.includes('minimal')
+        ? 'minimal'
+        : r.mode === 'effort' || r.mode === 'enabled'
+          ? effectiveReasoningEffort(r.effort, levels)
+          : undefined
+    if (choice !== undefined) out.thinkingLevel = choice
+  } else if (r.mode === 'off') {
+    if (family === 'gemini-2.5-flash') out.thinkingBudget = 0
   } else if (r.mode !== 'default' && r.effort !== undefined) {
-    if (family === 'gemini-3-pro') {
-      // Pro has no `minimal` — clamp minimal/none up to low.
-      out.thinkingLevel = mapEffortToThinkingLevelPro(r.effort)
-    } else if (family === 'gemini-3-flash') {
-      out.thinkingLevel = mapEffortToThinkingLevelFlash(r.effort)
-    } else if (family === 'gemini-2.5-flash') {
+    if (family === 'gemini-2.5-flash') {
       const budget = BUDGET_TABLE_GEMINI_2_5_FLASH[r.effort] ?? budgetTable[r.effort]
       if (budget !== undefined) out.thinkingBudget = budget
     } else if (family === 'gemini-2.5-pro') {
@@ -2035,52 +2021,12 @@ function buildThinkingConfig(
       const budget = budgetTable[r.effort]
       if (budget !== undefined) out.thinkingBudget = budget
     }
-  } else if (r.maxTokens !== undefined && !isGemini3(modelId)) {
+  } else if (r.maxTokens !== undefined) {
     // User explicitly set a budget on a 2.5 family model.
     out.thinkingBudget = r.maxTokens
   }
 
   return Object.keys(out).length > 0 ? out : undefined
-}
-
-// Gemini 3 Pro / 3.1 Pro — enum low/medium/high (NO minimal per Google docs).
-// Pro models cannot be disabled; `none` and `minimal` clamp to `low` since
-// `low` is the weakest valid setting.
-function mapEffortToThinkingLevelPro(effort: EffortLevel): 'low' | 'medium' | 'high' {
-  switch (effort) {
-    case 'none':
-    case 'minimal':
-    case 'low':
-      return 'low'
-    case 'medium':
-      return 'medium'
-    case 'high':
-    case 'xhigh':
-    case 'max':
-      return 'high'
-    default:
-      return 'medium'
-  }
-}
-
-// Gemini 3 Flash / 3.1 Flash(-Lite) — enum minimal/low/medium/high.
-// `minimal` is the soft-disable; `xhigh` clamps to `high`.
-function mapEffortToThinkingLevelFlash(effort: EffortLevel): 'minimal' | 'low' | 'medium' | 'high' {
-  switch (effort) {
-    case 'none':
-    case 'minimal':
-      return 'minimal'
-    case 'low':
-      return 'low'
-    case 'medium':
-      return 'medium'
-    case 'high':
-    case 'xhigh':
-    case 'max':
-      return 'high'
-    default:
-      return 'medium'
-  }
 }
 
 // Translate one `Message` into one or more GeminiContent entries. Rules:

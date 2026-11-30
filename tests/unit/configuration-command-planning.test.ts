@@ -1240,6 +1240,81 @@ describe('planned configuration commands', () => {
     expect(backend.logicalNames.flat()).not.toContain('preset-catalog')
   })
 
+  it('moves an overwritten preset and its profile link to the active connection', async () => {
+    const openRouter = profile()
+    const nanoGpt: ConnectionProfile = {
+      ...openRouter,
+      id: 'profile-nano',
+      name: 'NanoGPT',
+      kind: 'nanogpt',
+      baseUrl: 'https://api.nano-gpt.com/api/v1',
+    }
+    const oldSettings = { ...cloneDefaultChatSettings(), profileId: openRouter.id, model: 'old' }
+    const newSettings = {
+      ...oldSettings,
+      profileId: nanoGpt.id,
+      model: 'test/nano-only',
+      api: 'chat' as const,
+    }
+    const preset: ChatPreset = {
+      id: 'preset-overwrite',
+      name: 'Keep this name',
+      connectionProfileId: openRouter.id,
+      settings: oldSettings,
+      createdAt: 1,
+      updatedAt: 1,
+    }
+    await getDb().profiles.bulkPut([openRouter, nanoGpt])
+    await executePlannedCommand({ kind: 'chat-preset.create', preset, now: 1 })
+    await putTestChat(chat({ presetId: preset.id, settings: oldSettings }))
+
+    await expect(
+      executePlannedCommand({
+        kind: 'chat-preset.save',
+        presetId: preset.id,
+        settings: newSettings,
+        chatModel: { chatId: 'chat-a', modelId: newSettings.model },
+        now: 2,
+      }),
+    ).resolves.toEqual({ kind: 'conflict', reason: 'link-changed' })
+    await expect(getDb().presets.get(preset.id)).resolves.toMatchObject({
+      connectionProfileId: openRouter.id,
+      settings: { profileId: openRouter.id, model: 'old' },
+    })
+
+    await expect(
+      executePlannedCommand({
+        kind: 'chat-preset.save',
+        presetId: preset.id,
+        settings: newSettings,
+        now: 3,
+      }),
+    ).resolves.toMatchObject({ kind: 'chat-preset-saved' })
+    await expect(getDb().presets.get(preset.id)).resolves.toMatchObject({
+      name: preset.name,
+      createdAt: preset.createdAt,
+      connectionProfileId: nanoGpt.id,
+      settings: { profileId: nanoGpt.id, model: newSettings.model },
+    })
+    await expect(getDb().configurationPresetCatalogRows.get(preset.id)).resolves.toMatchObject({
+      connectionProfileId: nanoGpt.id,
+    })
+    await expect(
+      getDb()
+        .configurationLinks.where('ownerKey')
+        .equals(configurationOwnerKey('chat-preset', preset.id))
+        .toArray(),
+    ).resolves.toMatchObject([{ targetId: nanoGpt.id, targetKind: 'profile' }])
+    await expect(getDb().chats.get('chat-a')).resolves.toMatchObject({ settings: oldSettings })
+    await executePlannedCommand({
+      kind: 'chat-preset.apply',
+      chatId: 'chat-a',
+      presetId: preset.id,
+      now: 4,
+    })
+    await expect(getDb().chats.get('chat-a')).resolves.toMatchObject({ settings: newSettings })
+  })
+
   it('rolls back create-link preset, catalog, order, and chat when the chat projection fails', async () => {
     const storedProfile = profile()
     const settings = { ...cloneDefaultChatSettings(), profileId: storedProfile.id }

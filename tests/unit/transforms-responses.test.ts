@@ -631,6 +631,28 @@ describe('toResponses — reasoning dialect', () => {
     })
   })
 
+  it('uses the selected compute control on OpenRouter Responses', () => {
+    const saved = settings()
+    const reasoning = {
+      ...saved.reasoning,
+      effort: 'high',
+      maxTokens: 8000,
+      summary: 'off',
+    } as const
+    for (const [mode, expected] of [
+      ['effort', { enabled: true, effort: 'high' }],
+      ['budget', { enabled: true, max_tokens: 8000 }],
+      ['enabled', { enabled: true }],
+    ] as const) {
+      const result = toResponses(
+        { ...saved, reasoning: { ...reasoning, mode } },
+        [user('u1', 'hi')],
+        { allowOpenRouterExtensions: true },
+      )
+      expect(result.wire.reasoning).toEqual(expected)
+    }
+  })
+
   it('uses each provider dialect to turn reasoning off', () => {
     const direct = toResponses(settings(), [user('u1', 'hi')])
     expect(direct.wire.reasoning).toEqual({ effort: 'none' })

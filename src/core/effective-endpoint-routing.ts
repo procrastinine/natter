@@ -12,7 +12,7 @@ import {
 } from './privacy-filter'
 import { resolveNanoGptEndpointSelection } from './provider-defaults'
 import { ProviderEndpointIndex, providerEndpointKey, providerRoutingRef } from './provider-identity'
-import { prefillClassFor, quirksFor, reasoningToggleableFor } from './quirks'
+import { FULL_EFFORT, prefillClassFor, quirksFor, reasoningToggleableFor } from './quirks'
 import type { MessageContextRouteFacts } from './reasoning'
 import type {
   CapabilityDescriptor,
@@ -106,11 +106,14 @@ export function resolveEffectiveEndpointRouting(
       ? resolveNanoGptEndpointSelection(input.settings, input.descriptor)
       : null
   const selectedEndpoints = openRouter?.selectedEndpoints ?? Object.freeze(nanoGpt?.selected ?? [])
+  const descriptor = nanoGpt
+    ? nanoGptReasoningCapability(input.capability, nanoGpt)
+    : input.capability
   const capability =
     input.profile.kind === 'openrouter'
       ? (openRouter?.capability ?? null)
-      : input.capability
-        ? effectiveCapabilityFromDescriptor(input.settings.model, input.capability)
+      : descriptor
+        ? effectiveCapabilityFromDescriptor(input.settings.model, descriptor)
         : null
   const catalogCapability = openRouter?.catalogCapability ?? capability
   const requestCapability =
@@ -118,7 +121,7 @@ export function resolveEffectiveEndpointRouting(
       ? capability
         ? requestCapabilityFromEffectiveOpenRouter(capability)
         : undefined
-      : input.capability
+      : descriptor
   const providerWire = openRouter?.providerWire ?? input.providerWire ?? null
   const route = resolveAssistantRouteContract(
     input.profile,
@@ -147,6 +150,61 @@ export function resolveEffectiveEndpointRouting(
   })
   ROUTING_SOURCES.set(routing, { profile: input.profile, settings: input.settings })
   return routing
+}
+
+function nanoGptReasoningCapability(
+  catalog: CapabilityDescriptor | undefined,
+  selection: ReturnType<typeof resolveNanoGptEndpointSelection>,
+): CapabilityDescriptor | undefined {
+  const { selected } = selection
+  if (!selected.length) {
+    return (
+      catalog && {
+        ...catalog,
+        reasoning: {
+          ...catalog.reasoning,
+          supportsBudget: false,
+          ...(selection.prefs?.requireParameters || selection.blocked
+            ? { efforts: [], canDisable: false }
+            : {}),
+        },
+      }
+    )
+  }
+  const strict = selected.length === 1 || selection.prefs?.requireParameters === true
+  const supports = (match: (endpoint: ModelEndpoint) => boolean) =>
+    strict ? selected.every(match) : selected.some(match)
+  const canDisable = supports(
+    ({ nanogpt }) =>
+      nanogpt?.reasoningAlwaysOn !== true &&
+      (nanogpt?.reasoningAlwaysOn === false ||
+        nanogpt?.reasoningEfforts?.includes('none') === true),
+  )
+  const efforts = FULL_EFFORT.filter(
+    (effort) =>
+      (effort !== 'none' || canDisable) &&
+      (catalog?.reasoningEfforts === undefined || catalog.reasoningEfforts.includes(effort)) &&
+      supports(({ nanogpt }) => nanogpt?.reasoningEfforts?.includes(effort) === true),
+  )
+  const parameters = (catalog?.supportedParameters ?? []).filter(
+    (parameter) => parameter !== 'reasoning' && parameter !== 'include_reasoning',
+  )
+  if (supports((endpoint) => endpoint.supported_parameters.includes('reasoning'))) {
+    parameters.push('reasoning', 'include_reasoning')
+  }
+  return {
+    ...catalog,
+    streaming: catalog?.streaming ?? 'supported',
+    supportedParameters: parameters,
+    reasoning: {
+      efforts,
+      canDisable,
+      supportsBudget: false,
+      ...(selected.every(({ nanogpt }) => nanogpt?.reasoningAlwaysOn === true)
+        ? { defaultEnabled: true }
+        : {}),
+    },
+  }
 }
 
 export function rebaseEffectiveEndpointRouting(
@@ -231,14 +289,16 @@ function resolveOpenRouterEndpoints(input: ResolveEffectiveEndpointRoutingInput)
       : [],
   )
   const selected: ModelEndpoint[] = []
-  const catalogAccumulator = createEffectiveCapabilityAccumulator(input.settings.model, {
+  const accumulatorOptions = {
     strict: input.settings.strictProviderRouting === true,
     ...(input.descriptor?.architecture ? { architecture: input.descriptor.architecture } : {}),
-  })
-  const accumulator = createEffectiveCapabilityAccumulator(input.settings.model, {
-    strict: input.settings.strictProviderRouting === true,
-    ...(input.descriptor?.architecture ? { architecture: input.descriptor.architecture } : {}),
-  })
+    ...(input.capability?.reasoning ? { reasoning: input.capability.reasoning } : {}),
+  }
+  const catalogAccumulator = createEffectiveCapabilityAccumulator(
+    input.settings.model,
+    accumulatorOptions,
+  )
+  const accumulator = createEffectiveCapabilityAccumulator(input.settings.model, accumulatorOptions)
   for (const endpoint of endpoints) {
     catalogAccumulator.add(endpoint)
     if (input.filter && !filterMatchesTarget) continue
@@ -314,6 +374,7 @@ function requestCapabilityFromEffectiveOpenRouter(
     },
   }
   if (capability.contextLength !== undefined) descriptor.contextLength = capability.contextLength
+  if (capability.reasoning) descriptor.reasoning = capability.reasoning
   if (capability.maxPromptTokens !== undefined) {
     descriptor.maxPromptTokens = capability.maxPromptTokens
   }

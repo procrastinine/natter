@@ -1,5 +1,5 @@
 import Dexie, { type Transaction } from 'dexie'
-import { normalizeModelsResponse } from '../api/providers'
+import { normalizeModelsResponse, readOpenRouterModelReasoning } from '../api/providers'
 import { modelCatalogQueryForConnectionKind, modelsCacheKey } from '../core/cache-keys'
 import { isRouterKind } from '../core/connection-defaults'
 import { connectionDispatchKeyRefs } from '../core/connection-dispatch-proof'
@@ -182,6 +182,7 @@ async function captureGenerationConnectionEvidence(
   modelId: string,
   keyRefs: readonly KeyId[],
   intent: PrepareAttemptConfigurationIntent,
+  modelsQueryKey: string | null,
 ) {
   const keyRecords = await tx.table<KeyRecord, KeyId>('keys').bulkGet([...keyRefs])
   const revision = configurationRequestRevisionFor(
@@ -193,19 +194,22 @@ async function captureGenerationConnectionEvidence(
     row: { profileId: ProfileId; modelId: string; profileRevision: string } | undefined,
   ) =>
     row?.profileId === profile.id && row.modelId === modelId && row.profileRevision === revisionKey
-  const [endpoints, privacy] = await Dexie.Promise.all([
+  const [endpoints, privacy, modelsRow] = await Dexie.Promise.all([
     !isRouterKind(profile.kind)
       ? Dexie.Promise.resolve(undefined)
       : matchesIdentity(intent.discovery?.endpoints)
         ? Dexie.Promise.resolve(intent.discovery?.endpoints)
-        : readDiscoveryCacheRow(tx, 'endpoints', [profile.id, modelId]),
+        : readDiscoveryCacheRow(tx, 'endpoints', [profile.id, modelId], revisionKey),
     profile.kind !== 'openrouter'
       ? Dexie.Promise.resolve(undefined)
       : matchesIdentity(intent.discovery?.privacy)
         ? Dexie.Promise.resolve(intent.discovery?.privacy)
-        : readDiscoveryCacheRow(tx, 'privacyPolicies', [profile.id, modelId]),
+        : readDiscoveryCacheRow(tx, 'privacyPolicies', [profile.id, modelId], revisionKey),
+    modelsQueryKey === null
+      ? Dexie.Promise.resolve(undefined)
+      : readDiscoveryCacheRow(tx, 'models', [profile.id, modelsQueryKey], revisionKey),
   ])
-  return { keyRecords, revision, revisionKey, endpoints, privacy }
+  return { keyRecords, revision, endpoints, privacy, modelsRow }
 }
 
 async function captureGenerationPlanningSnapshot(
@@ -230,14 +234,13 @@ async function captureGenerationPlanningSnapshot(
     CORS_PROXY_SECRET_KEY,
   ]
   const textTemplateId = planningChat.settings.textTemplate
-  const [connection, modelsRow, settingRows, savedTextTemplate] = await Dexie.Promise.all([
-    captureGenerationConnectionEvidence(tx, profile, modelId, keyRefs, intent),
-    profile.kind === 'openrouter'
-      ? Dexie.Promise.resolve(undefined)
-      : readDiscoveryCacheRow(tx, 'models', [
-          profile.id,
-          modelsCacheKey(modelCatalogQueryForConnectionKind(profile.kind)),
-        ]),
+  const modelsQueryKey = modelsCacheKey(modelCatalogQueryForConnectionKind(profile.kind))
+  const cacheQueryKey =
+    profile.kind === 'openrouter' && planningChat.settings.reasoning.mode === 'default'
+      ? null
+      : modelsQueryKey
+  const [connection, settingRows, savedTextTemplate] = await Dexie.Promise.all([
+    captureGenerationConnectionEvidence(tx, profile, modelId, keyRefs, intent, cacheQueryKey),
     tx.table<SettingsRow, string>('settings').bulkGet(settingKeys),
     textTemplateId && !isStaticTextTemplateId(textTemplateId)
       ? tx.table<SavedTextTemplate, string>('textTemplates').get(textTemplateId)
@@ -247,36 +250,30 @@ async function captureGenerationPlanningSnapshot(
     intent.preferredDispatchKeyId !== null && keyRefs.includes(intent.preferredDispatchKeyId)
       ? intent.preferredDispatchKeyId
       : null
-  const { keyRecords, revision: discoveryRevision, revisionKey: discoveryRevisionKey } = connection
-  const modelsQueryKey = modelsCacheKey(modelCatalogQueryForConnectionKind(profile.kind))
-  const modelRows =
-    modelsRow?.profileRevision === discoveryRevisionKey
-      ? normalizeModelsResponse(modelsRow.payload, profile.kind)
-      : null
-  const equivalentModelId = modelRows ? pickEquivalentModelId(modelId, modelRows) : null
-  const selectedModelRow =
-    profile.kind === 'nanogpt' && modelRows
-      ? nanoGptModelEntry(modelId, modelRows)
-      : equivalentModelId
-        ? modelRows?.find((row) => row.id === equivalentModelId)
-        : undefined
+  const { keyRecords, revision: discoveryRevision, modelsRow } = connection
+  let models: GenerationPlanningSnapshot['discovery']['models'] = null
+  if (modelsRow) {
+    if (profile.kind === 'openrouter') {
+      const reasoning = readOpenRouterModelReasoning(modelsRow.payload, modelId)
+      if (reasoning) models = { queryKey: modelsQueryKey, rows: [{ id: modelId, reasoning }] }
+    } else {
+      const modelRows = normalizeModelsResponse(modelsRow.payload, profile.kind)
+      const equivalentModelId = pickEquivalentModelId(modelId, modelRows)
+      const selectedModelRow =
+        profile.kind === 'nanogpt'
+          ? nanoGptModelEntry(modelId, modelRows)
+          : modelRows.find((row) => row.id === equivalentModelId)
+      models = {
+        queryKey: modelsQueryKey,
+        rows: selectedModelRow ? [structuredClone(selectedModelRow)] : [],
+      }
+    }
+  }
   const discovery: GenerationPlanningSnapshot['discovery'] = {
     revision: discoveryRevision,
-    models:
-      modelRows !== null
-        ? {
-            queryKey: modelsQueryKey,
-            rows: selectedModelRow ? [structuredClone(selectedModelRow)] : [],
-          }
-        : null,
-    endpoints:
-      connection.endpoints?.profileRevision === discoveryRevisionKey
-        ? structuredClone(connection.endpoints)
-        : null,
-    privacy:
-      connection.privacy?.profileRevision === discoveryRevisionKey
-        ? structuredClone(connection.privacy)
-        : null,
+    models,
+    endpoints: connection.endpoints ? structuredClone(connection.endpoints) : null,
+    privacy: connection.privacy ? structuredClone(connection.privacy) : null,
   }
   const settingsByKey = new Map(
     settingKeys.map((key, index) => [key, settingRows[index]?.value] as const),

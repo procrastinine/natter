@@ -19,7 +19,7 @@
 
 import { canonicalCompatModelId, canonicalModelSlug } from './model-ids'
 import type { ReasoningVisibilityPolicy } from './reasoning'
-import type { EffortLevel, ReasoningFormat, VerbosityLevel } from './types'
+import type { EffortLevel, GeminiThinkingLevel, ReasoningFormat, VerbosityLevel } from './types'
 
 // `native`  — prefill works transparently for the selected model/route.
 // `unsupported` — provider or model rejects prefill (Claude ≥ 4.6,
@@ -387,7 +387,7 @@ const REGISTRY: Record<string, QuirksEntry> = {
   //   - Flash / Flash-Lite tier: `thinkingLevel` enum adds `minimal` (soft
   //     disable; still no hard-disable path).
   // Split keys so the UI renders the right effort buttons per-family. New
-  // Gemini 3.x minor releases are handled by `gemini3FamilyQuirks` below;
+  // Gemini 3.x minor releases are handled by `geminiFamilyQuirks` below;
   // these rows only pin the already-known slugs.
   'gemini-3.1-pro': {
     allowedEffort: ['low', 'medium', 'high'],
@@ -533,42 +533,49 @@ function openAiGpt54PlusFamilyQuirks(normalized: string): QuirksEntry | null {
 }
 
 const GEMINI_3_PRO_PATTERN = /^gemini-3(?::\d+)?-pro(?:$|-)/
-const GEMINI_3_FLASH_PATTERN = /^gemini-3(?::\d+)?-flash(?:$|-)/
 const GEMINI_3_ANY_PATTERN = /^gemini-3(?::\d+)?(?:$|-)/
-const GEMINI_DROPS_SAMPLING_PARAMS: ReadonlySet<string> = new Set([
-  'gemini-3:5-flash-lite',
-  'gemini-3:6-flash',
-])
+const GEMINI_NO_PREFILL_OR_SAMPLING =
+  /^gemini-(?:3:5-flash-lite|3:(?:[6-9]|[1-9]\d+)|(?:[4-9]|[1-9]\d+)(?::\d+)?)(?:$|-)/u
+const GEMINI_BASIC_LEVELS = ['low', 'medium', 'high'] as const
+const GEMINI_MINIMAL_LEVELS = ['minimal', ...GEMINI_BASIC_LEVELS] as const
+const GEMINI_EXTENDED_LEVELS = [...GEMINI_BASIC_LEVELS, 'xhigh'] as const
 
-function gemini3FamilyQuirks(normalized: string): QuirksEntry | null {
-  if (GEMINI_3_PRO_PATTERN.test(normalized)) {
-    return {
-      allowedEffort: ['low', 'medium', 'high'],
-      reasoningPreservationFormat: 'google-gemini-v1',
-    }
+function geminiThinkingLevels(normalized: string): readonly GeminiThinkingLevel[] | undefined {
+  if (/^gemini-4-(?:neon|hydrogen)(?:$|-)/u.test(normalized)) return GEMINI_EXTENDED_LEVELS
+  if (/^gemini-(?:3:[78]|4)(?:$|-)/u.test(normalized) || GEMINI_3_PRO_PATTERN.test(normalized)) {
+    return GEMINI_BASIC_LEVELS
   }
-  if (GEMINI_3_FLASH_PATTERN.test(normalized) || GEMINI_3_ANY_PATTERN.test(normalized)) {
-    return {
-      allowedEffort: ['minimal', 'low', 'medium', 'high'],
-      reasoningPreservationFormat: 'google-gemini-v1',
-      ...(GEMINI_DROPS_SAMPLING_PARAMS.has(normalized) ? { dropsSamplingParams: true } : {}),
-    }
+  return GEMINI_3_ANY_PATTERN.test(normalized) ? GEMINI_MINIMAL_LEVELS : undefined
+}
+
+export function geminiNativeThinkingLevelsFor(
+  modelId: string,
+): readonly GeminiThinkingLevel[] | undefined {
+  return geminiThinkingLevels(canonicalCompatModelId(modelId))
+}
+
+function geminiFamilyQuirks(normalized: string): QuirksEntry | null {
+  const levels = geminiThinkingLevels(normalized)
+  const restricted = GEMINI_NO_PREFILL_OR_SAMPLING.test(normalized)
+  if (!levels && !restricted) return null
+  return {
+    ...(levels ? { allowedEffort: levels, reasoningPreservationFormat: 'google-gemini-v1' } : {}),
+    ...(restricted ? { prefillClass: 'unsupported', dropsSamplingParams: true } : {}),
   }
-  return null
 }
 
 interface ClaudeVersion {
-  family: 'opus' | 'sonnet' | 'haiku' | 'fable'
+  family: 'opus' | 'sonnet' | 'haiku' | 'fable' | 'mythos'
   major: number
   minor: number
 }
 
 function claudeVersionFor(normalized: string): ClaudeVersion | null {
   const familyFirst = normalized.match(
-    /^claude-(opus|sonnet|haiku|fable)-(\d+)(?:[-.:](\d+))?(?:-|$)/u,
+    /^claude-(opus|sonnet|haiku|fable|mythos)-(\d+)(?:[-.:](\d+))?(?:-|$)/u,
   )
   const versionFirst = normalized.match(
-    /^claude-(\d+)(?:[-.:](\d+))?-(opus|sonnet|haiku|fable)(?:-|$)/u,
+    /^claude-(\d+)(?:[-.:](\d+))?-(opus|sonnet|haiku|fable|mythos)(?:-|$)/u,
   )
   const family = familyFirst?.[1] ?? versionFirst?.[3]
   const majorText = familyFirst?.[2] ?? versionFirst?.[1]
@@ -616,8 +623,8 @@ export function quirksFor(modelId: string): QuirksEntry {
   if (openAiGpt54Plus) return openAiGpt54Plus
   const claude = claudeFamilyQuirks(normalized)
   if (claude) return claude
-  const gemini3 = gemini3FamilyQuirks(normalized)
-  if (gemini3) return gemini3
+  const gemini = geminiFamilyQuirks(normalized)
+  if (gemini) return gemini
   if (GEMMA_PATTERN.test(normalized)) return GEMMA_DEFAULT
   if (OSS_THINKING_PATTERN.test(normalized)) return OSS_THINKING_DEFAULT
   return {}
@@ -711,11 +718,6 @@ export function emitsEncryptedReasoningFor(modelId: string): 'always' | 'tools-o
 // prefill, add a registry entry for that slug with `prefillClass: 'native'`.
 const OPENAI_PREFILL_UNSUPPORTED_PATTERN = /^(?:gpt-|chatgpt-|o\d|gpt-oss)/
 
-const PREFILL_UNSUPPORTED_GEMINI_MODELS: ReadonlySet<string> = new Set([
-  'gemini-3:5-flash-lite',
-  'gemini-3:6-flash',
-])
-
 // Models that reject `reasoning.enabled: false` outright OR accept it
 // silently while still emitting reasoning tokens (per the r12/r13 probe
 // sweep). Generic default is "toggleable"; only these are reasoning-locked.
@@ -750,7 +752,7 @@ export function prefillClassFor(modelId: string): PrefillClass {
   const q = quirksFor(modelId)
   if (q.prefillClass) return q.prefillClass
   const slug = canonicalCompatModelId(modelId)
-  if (PREFILL_UNSUPPORTED_GEMINI_MODELS.has(slug)) return 'unsupported'
+  if (/^claude-mythos-preview(?:$|-)/u.test(slug)) return 'unsupported'
   const claude = claudeVersionFor(slug)
   if (claude && claudeVersionAtLeast(claude, 4, 6)) return 'unsupported'
   if (OPENAI_PREFILL_UNSUPPORTED_PATTERN.test(slug)) return 'unsupported'

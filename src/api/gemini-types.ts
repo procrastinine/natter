@@ -2,6 +2,7 @@
 // internal types stay camelCase, so the transform is nearly identity on
 // property names. Auth uses `x-goog-api-key`, NOT `Authorization: Bearer`.
 
+import type { GeminiThinkingLevel } from '../core/types'
 import type { StreamIntegrityChunk } from './stream-integrity'
 
 export interface GenerateContentRequestWire {
@@ -67,8 +68,7 @@ export type GeminiPart =
     }
 
 export interface ThinkingConfig {
-  // Gemini 3+: 'minimal' | 'low' | 'medium' | 'high' (default 'high').
-  thinkingLevel?: 'minimal' | 'low' | 'medium' | 'high'
+  thinkingLevel?: GeminiThinkingLevel
   // Gemini 2.5: integer budget; 0 disables on Flash only; -1 = dynamic.
   thinkingBudget?: number
   // Ask the model to emit a human-visible summary. `thought: true` parts arrive

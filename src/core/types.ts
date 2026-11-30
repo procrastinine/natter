@@ -111,6 +111,8 @@ export type SamplingKey =
 
 export type EffortLevel = 'max' | 'xhigh' | 'high' | 'medium' | 'low' | 'minimal' | 'none'
 
+export type GeminiThinkingLevel = Exclude<EffortLevel, 'none' | 'max'>
+
 export type VerbosityLevel = 'low' | 'medium' | 'high' | 'xhigh' | 'max'
 
 // `default` = don't emit the `reasoning` field, let the provider decide.
@@ -1545,9 +1547,18 @@ export type EndpointPrefillCapability =
   | { kind: 'native-model-tail' }
   | { kind: 'text-prefix' }
 
+export interface ReasoningCapability {
+  efforts?: readonly EffortLevel[]
+  defaultEffort?: EffortLevel
+  defaultEnabled?: boolean
+  canDisable?: boolean
+  supportsBudget?: boolean
+}
+
 export interface CapabilityDescriptor {
   supportedParameters: string[]
   reasoningEfforts?: EffortLevel[]
+  reasoning?: ReasoningCapability
   speechVoice?: string
   streaming: 'supported' | 'buffered-only' | 'unsupported'
   contextLength?: number
@@ -1706,6 +1717,7 @@ export interface ModelEndpoint {
 
 export interface ModelListEntry {
   id: string
+  reasoning?: ReasoningCapability
   nanogpt?: {
     aliases: string[]
     available: boolean

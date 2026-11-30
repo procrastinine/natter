@@ -258,8 +258,6 @@ export const MODULE_COLLECTION_CONTRACTS = Object.freeze({
         'src/core/provider-tool-context.ts#PROVIDER_OUTPUT_DIALECTS',
         'src/core/provider-tool-context.ts#TOOL_EVIDENCE_KEYS',
         'src/core/message-body-authoring.ts#PROVIDER_SEALED_FIELD_NAMES',
-        'src/core/quirks.ts#GEMINI_DROPS_SAMPLING_PARAMS',
-        'src/core/quirks.ts#PREFILL_UNSUPPORTED_GEMINI_MODELS',
         'src/core/reasoning-envelope.ts#REASONING_FORMATS',
         'src/core/reasoning-envelope.ts#REASONING_ORIGIN_DIALECTS',
         'src/core/reasoning-envelope.ts#REASONING_PRODUCER_BRIDGES',

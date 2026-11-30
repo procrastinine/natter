@@ -6824,9 +6824,7 @@ class BrowserWorkspaceRepository implements WorkspaceRepository {
         let profile = target.profileId ? ((await profiles.get(target.profileId)) ?? null) : null
         let preset = target.presetId ? ((await presets.get(target.presetId)) ?? null) : null
 
-        if (target.kind === 'chat') {
-          if (preset && profile && preset.connectionProfileId !== profile.id) preset = null
-        } else {
+        if (target.kind === 'new-chat') {
           if (profile?.archived) profile = null
           if (preset?.archived) preset = null
           if (target.fallback === 'none') {

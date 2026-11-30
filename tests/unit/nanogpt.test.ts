@@ -2,14 +2,17 @@ import { describe, expect, it, vi } from 'vitest'
 import { chatCompletions } from '../../src/api/chat-completions'
 import { normalizeEndpointsResponse, normalizeModelsResponse } from '../../src/api/providers'
 import { cloneDefaultChatSettings } from '../../src/core/defaults'
+import { resolveEffectiveEndpointRouting } from '../../src/core/effective-endpoint-routing'
 import {
   pickNanoGptEquivalentModelId,
   resolveModelIdFromCatalog,
 } from '../../src/core/model-selection'
 import {
   applyNanoGptRequestOptions,
+  nanoGptCatalogCapability,
   resolveNanoGptEndpointSelection,
 } from '../../src/core/provider-defaults'
+import { EMPTY_MESSAGE_CONTEXT_ROUTE_FACTS } from '../../src/core/reasoning'
 import type { ConnectionProfile } from '../../src/core/types'
 
 const modelId = 'vendor/model'
@@ -82,6 +85,66 @@ it('keeps published Auto metadata separate from selectable NanoGPT providers', (
 })
 
 describe('NanoGPT discovery and routing', () => {
+  it('combines only checked reasoning efforts, with exact singleton and strict sets', () => {
+    const model = 'z-ai/glm-5.3'
+    const rows = [
+      {
+        provider: 'runinfra',
+        features: { reasoningEfforts: ['low', 'high', 'max'], reasoningAlwaysOn: true },
+      },
+      { provider: 'sambanova', features: { reasoningEfforts: ['max'], reasoningAlwaysOn: true } },
+      { provider: 'mixlayer', features: { reasoningEfforts: [], reasoningAlwaysOn: true } },
+      { provider: 'unknown', features: { reasoningAlwaysOn: true } },
+    ]
+    const descriptor = normalizeEndpointsResponse(
+      {
+        canonicalId: model,
+        supportsProviderSelection: true,
+        providers: rows.map((row) => ({
+          ...row,
+          available: true,
+          privacy: { classification: 'zdr' },
+        })),
+      },
+      'nanogpt',
+    )
+    const capability = nanoGptCatalogCapability({
+      id: model,
+      supportedParameters: ['reasoning'],
+      nanogpt: { aliases: [], available: true, reasoningEfforts: ['low', 'high', 'max'] },
+    })
+    const read = (order: string[], requireParameters: boolean) =>
+      resolveEffectiveEndpointRouting({
+        settings: {
+          ...cloneDefaultChatSettings(),
+          profileId: profile.id,
+          model,
+          nanogpt: { routing: { profileId: profile.id, modelId: model, order, requireParameters } },
+        },
+        profile,
+        capability,
+        descriptor,
+        contextFacts: EMPTY_MESSAGE_CONTEXT_ROUTE_FACTS,
+      })
+    const union = read(['runinfra', 'sambanova'], false).capability
+    expect(union?.allowedEffort).toEqual(['low', 'high', 'max'])
+    expect(union?.reasoning).toMatchObject({
+      supportsBudget: false,
+      canDisable: false,
+      defaultEnabled: true,
+    })
+    expect(read(['runinfra', 'sambanova'], true).capability?.allowedEffort).toEqual(['max'])
+    expect(read(['sambanova'], false).capability?.allowedEffort).toEqual(['max'])
+    for (const provider of ['mixlayer', 'unknown']) {
+      expect(read(['runinfra', provider], true).capability?.allowedEffort).toEqual([])
+      expect(read(['runinfra', provider], false).capability?.allowedEffort).toEqual([
+        'low',
+        'high',
+        'max',
+      ])
+    }
+  })
+
   it('keeps fixed-route evidence and normalizes the two price units', () => {
     expect(endpoints?.endpoints[0]?.pricing).toEqual({ prompt: '0', completion: '0.000003' })
     expect(

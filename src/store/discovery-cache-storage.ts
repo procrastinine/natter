@@ -169,8 +169,11 @@ export async function readDiscoveryCacheRow<T extends DiscoveryCacheStorageTable
   tx: Transaction,
   tableName: T,
   key: string | [string, string],
+  expectedProfileRevision?: string,
 ): Promise<PublicRowByTable[T] | undefined> {
-  return (await readDiscoveryCacheRowWithEvidence(tx, tableName, key)).row
+  return (
+    await readDiscoveryCacheRowWithEvidence(tx, tableName, key, undefined, expectedProfileRevision)
+  ).row
 }
 
 export async function readDiscoveryCacheRowWithEvidence<T extends DiscoveryCacheStorageTable>(
@@ -178,6 +181,7 @@ export async function readDiscoveryCacheRowWithEvidence<T extends DiscoveryCache
   tableName: T,
   key: string | [string, string],
   receipt?: DiscoveryCacheReceiptAccumulator,
+  expectedProfileRevision?: string,
 ): Promise<DiscoveryCacheReadEvidence<PublicRowByTable[T]>> {
   const stored = await tx.table<StorageRowByTable[T], string | [string, string]>(tableName).get(key)
   recordDiscoveryCacheRead(receipt, tableName, 'primary', undefined, 'get', 1, 1)
@@ -187,6 +191,15 @@ export async function readDiscoveryCacheRowWithEvidence<T extends DiscoveryCache
       headerFound: false,
       metadataFound: false,
       payloadFound: false,
+    }
+  }
+  if (expectedProfileRevision !== undefined && stored.profileRevision !== expectedProfileRevision) {
+    return {
+      row: undefined,
+      headerFound: true,
+      metadataFound: false,
+      payloadFound: false,
+      storageRow: stored,
     }
   }
   const [metadata, payload] = await Dexie.Promise.all([
@@ -213,9 +226,14 @@ export async function readDiscoveryCacheRowWithEvidence<T extends DiscoveryCache
       ...(metadata ? { metadata } : {}),
     }
   }
-  const decoded = JSON.parse(payload.canonicalJson) as unknown
+  let decoded: unknown
+  try {
+    decoded = JSON.parse(payload.canonicalJson)
+  } catch {
+    decoded = undefined
+  }
   return {
-    row: hydratePublicRow(tableName, stored, decoded),
+    row: decoded === undefined ? undefined : hydratePublicRow(tableName, stored, decoded),
     headerFound: true,
     metadataFound: true,
     payloadFound: true,

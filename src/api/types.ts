@@ -119,6 +119,7 @@ export interface ResponsesRequestWire {
   max_output_tokens?: number
   reasoning?: {
     effort?: string
+    max_tokens?: number
     summary?: string
     exclude?: boolean
     enabled?: boolean

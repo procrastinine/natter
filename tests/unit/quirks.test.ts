@@ -172,8 +172,14 @@ describe('quirks registry', () => {
     ])
   })
 
-  it('drops deprecated sampling only for Gemini 3.6 Flash and 3.5 Flash Lite', () => {
-    for (const model of ['google/gemini-3.6-flash', 'models/gemini-3.5-flash-lite']) {
+  it('drops deprecated sampling from the documented Gemini release boundary onward', () => {
+    for (const model of [
+      'google/gemini-3.6-flash',
+      'models/gemini-3.5-flash-lite',
+      'google/gemini-3.5-flash-lite-2026-08-11',
+      'google/gemini-3.8-flash',
+      'google/gemini-4-neon',
+    ]) {
       expect(quirksFor(model).dropsSamplingParams).toBe(true)
     }
 
@@ -204,6 +210,8 @@ describe('quirks registry', () => {
     expect(prefillClassFor('anthropic/claude-opus-4.7')).toBe('unsupported')
     expect(prefillClassFor('anthropic/claude-opus-4.8')).toBe('unsupported')
     expect(prefillClassFor('anthropic/claude-fable-5')).toBe('unsupported')
+    expect(prefillClassFor('anthropic/claude-mythos-5.2')).toBe('unsupported')
+    expect(prefillClassFor('anthropic/claude-mythos-preview')).toBe('unsupported')
     expect(prefillClassFor('anthropic/claude-sonnet-5')).toBe('unsupported')
     expect(prefillClassFor('anthropic/claude-opus-4.10')).toBe('unsupported')
     expect(prefillClassFor('openai/gpt-5.4')).toBe('unsupported')
@@ -212,6 +220,11 @@ describe('quirks registry', () => {
     expect(prefillClassFor('google/gemini-3.5-flash')).toBe('native')
     expect(prefillClassFor('google/gemini-3.5-flash-lite')).toBe('unsupported')
     expect(prefillClassFor('google/gemini-3.6-flash')).toBe('unsupported')
+    expect(prefillClassFor('google/gemini-3.8-flash')).toBe('unsupported')
+    expect(prefillClassFor('google/gemini-4-carbon')).toBe('unsupported')
+    expect(prefillClassFor('google/gemini-4-neon')).toBe('unsupported')
+    expect(prefillClassFor('google/gemini-4-hydrogen')).toBe('unsupported')
+    expect(prefillClassFor('google/gemini-4-argon')).toBe('unsupported')
     expect(prefillClassFor('deepseek/deepseek-r1')).toBe('oss-reasoning-required')
     expect(prefillClassFor('z-ai/glm-5.1')).toBe('oss-toggleable')
   })

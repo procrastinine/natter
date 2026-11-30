@@ -421,17 +421,19 @@ export function ChatModelPanel({
     async (modelId: string) => {
       if (!chat.presetId) return
       if (!preset || preset.id !== chat.presetId) return
-      await configurationApplication.saveChatPreset({
-        presetId: preset.id,
-        settings: {
-          ...preset.settings,
-          model: modelId,
-          profileId: preset.connectionProfileId,
-        },
-        chatModel: { chatId: chat.id, modelId },
-      })
+      const settings =
+        preset.connectionProfileId === chat.settings.profileId ? preset.settings : chat.settings
+      try {
+        await configurationApplication.saveChatPreset({
+          presetId: preset.id,
+          settings: { ...settings, model: modelId },
+          chatModel: { chatId: chat.id, modelId },
+        })
+      } catch {
+        pushToast({ level: 'danger', text: 'Could not save the model to the preset. Try again.' })
+      }
     },
-    [chat, preset],
+    [chat, preset, pushToast],
   )
 
   const textTemplateMode =
@@ -731,21 +733,24 @@ function PresetBreadcrumb({ chat, preset }: { chat: Chat; preset: ChatPreset | u
 
   const saveToExisting = useCallback(
     async (targetId: string) => {
-      const target = presets.find((candidate) => candidate.id === targetId)
-      if (!target) return
-      await configurationController.flushChatEdits(chat.id)
-      await configurationApplication.saveChatPreset({
-        presetId: target.id,
-        settings: { ...chat.settings, profileId: target.connectionProfileId },
-      })
-      pushToast({
-        level: 'info',
-        text: `Saved settings to "${target.name}".`,
-        durationMs: 2500,
-      })
-      closePicker()
+      try {
+        await configurationController.flushChatEdits(chat.id)
+        const result = await configurationApplication.saveChatPreset({
+          presetId: targetId,
+          settings: chat.settings,
+        })
+        if (result.kind !== 'chat-preset-saved') return
+        pushToast({
+          level: 'info',
+          text: `Saved settings to "${result.preset.name}".`,
+          durationMs: 2500,
+        })
+        closePicker()
+      } catch {
+        pushToast({ level: 'danger', text: 'Could not save the preset. Try again.' })
+      }
     },
-    [chat.id, chat.settings, presets, pushToast, closePicker],
+    [chat.id, chat.settings, pushToast, closePicker],
   )
 
   const saveAsNew = useCallback(() => {

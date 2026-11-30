@@ -414,6 +414,231 @@ test('NanoGPT uses its own provider choices and keeps the same model across rout
   await expect(two).not.toBeChecked()
 })
 
+test('reasoning follows router metadata and checked providers without fetching on edit or Send', async ({
+  page,
+}) => {
+  const model = 'z-ai/glm-5.3'
+  const posts: unknown[] = []
+  const nanoProviderReads: string[] = []
+  await page.context().route('https://openrouter.ai/api/v1/chat/completions', async (route) => {
+    posts.push(route.request().postDataJSON())
+    await route.fulfill({
+      contentType: 'text/event-stream',
+      body: buildSseBody([{ content: 'OpenRouter reasoning test' }, { finish: 'stop' }]),
+    })
+  })
+  await page.context().route('https://openrouter.ai/api/v1/models*', async (route) => {
+    if (new URL(route.request().url()).pathname !== '/api/v1/models') return route.fallback()
+    await route.fulfill({
+      json: {
+        data: [
+          {
+            ...modelRow(model),
+            reasoning: {
+              supported_efforts: ['low', 'high', 'max'],
+              default_effort: 'max',
+              default_enabled: true,
+              mandatory: true,
+            },
+          },
+        ],
+      },
+    })
+  })
+  await page.context().route('https://openrouter.ai/api/v1/models/**/endpoints', async (route) => {
+    await route.fulfill({
+      json: {
+        data: {
+          id: model,
+          endpoints: [
+            {
+              provider_name: 'OpenRouter test provider',
+              tag: 'or-test',
+              context_length: 200_000,
+              supported_parameters: ['provider', 'reasoning_effort', 'max_tokens'],
+              data_policy: {
+                training: false,
+                trainingOpenRouter: false,
+                retainsPrompts: false,
+                canPublish: false,
+              },
+            },
+          ],
+        },
+      },
+    })
+  })
+  await page.context().route('https://api.nano-gpt.com/api/**', async (route) => {
+    const path = new URL(route.request().url()).pathname
+    const headers = {
+      'access-control-allow-origin': '*',
+      'access-control-allow-headers': 'authorization,content-type,x-require-no-logging',
+    }
+    if (route.request().method() === 'OPTIONS') {
+      await route.fulfill({ status: 204, headers })
+      return
+    }
+    if (path === '/api/v1/models') {
+      await route.fulfill({
+        headers,
+        json: { data: [{ ...modelRow(model), reasoning_efforts: ['low', 'high', 'max'] }] },
+      })
+    } else if (path === '/api/v1/chat/completions') {
+      posts.push(route.request().postDataJSON())
+      await route.fulfill({
+        headers,
+        contentType: 'text/event-stream',
+        body: buildSseBody([{ content: 'NanoGPT reasoning test' }, { finish: 'stop' }]),
+      })
+    } else if (path.endsWith('/providers')) {
+      nanoProviderReads.push(path)
+      await route.fulfill({
+        headers,
+        json: {
+          canonicalId: model,
+          supportsProviderSelection: true,
+          providers: [
+            { provider: 'runinfra', displayName: 'RunInfra', efforts: ['low', 'high', 'max'] },
+            { provider: 'sambanova', displayName: 'SambaNova', efforts: ['max'] },
+          ].map(({ provider, displayName, efforts }) => ({
+            provider,
+            displayName,
+            available: true,
+            privacy: { classification: 'zdr' },
+            features: { reasoningAlwaysOn: true, reasoningEfforts: efforts },
+          })),
+        },
+      })
+    } else {
+      await route.fulfill({ headers, json: { data: [] } })
+    }
+  })
+  await seedFirstRun(page, { model, disablePrivacyFilter: true })
+  await openSettingsPanel(page)
+  const tab = (name: string) => page.getByRole('tab', { name, exact: true }).click()
+  const section = page.locator('[data-ui-section="reasoning"]')
+  const option = (name: string) => section.getByRole('button', { name, exact: true })
+  await tab('Generation')
+  await expect(option('default (max)')).toBeVisible()
+  await expect(option('off')).toHaveCount(0)
+  await expect(option('enabled')).toHaveCount(0)
+  await expect(option('budget')).toHaveCount(0)
+  await expect(section.getByText('Summary output')).toHaveCount(0)
+  await option('effort').click()
+  await expect(option('high')).toBeVisible()
+  await expect(option('low')).toBeVisible()
+  await expect(option('medium')).toHaveCount(0)
+  await option('low').click()
+  await sendMessage(page, 'OpenRouter catalog reasoning test')
+  await expect(page.locator('[data-ui="message-body"]').last()).toContainText(
+    'OpenRouter reasoning test',
+  )
+  expect(posts).toHaveLength(1)
+  expect(posts[0]).toMatchObject({ reasoning: { enabled: true, effort: 'low' } })
+  expect(posts[0]).not.toHaveProperty('reasoning.max_tokens')
+
+  await page.locator('[data-role="settings-pane-close"]').click()
+  await addConnectionThroughGui(page, 'nanogpt', { key: 'test-nano', expectedName: 'NanoGPT' })
+  await openSettingsPanel(page)
+  const providers = page.getByRole('region', { name: 'NanoGPT providers' })
+  await providers.getByRole('checkbox', { name: 'Use RunInfra' }).check()
+  await providers.getByRole('checkbox', { name: 'Use SambaNova' }).check()
+  await tab('Generation')
+  await option('effort').click()
+  await expect(option('high')).toBeVisible()
+  await expect(option('low')).toBeVisible()
+  await expect(option('max')).toBeVisible()
+  await expect(option('budget')).toHaveCount(0)
+  await option('low').click()
+  await tab('Model')
+  await providers.getByRole('checkbox', { name: 'Strict mode' }).check()
+  await tab('Generation')
+  await expect(option('max')).toBeVisible()
+  await expect(option('low')).toHaveCount(0)
+  await expect(option('high')).toHaveCount(0)
+  await sendMessage(page, 'Strict reasoning test')
+  await expect(page.locator('[data-ui="message-body"]').last()).toContainText(
+    'NanoGPT reasoning test',
+  )
+  expect(posts).toHaveLength(2)
+  expect(posts[1]).toMatchObject({
+    reasoning: { enabled: true, effort: 'max' },
+    provider: { only: ['runinfra', 'sambanova'], require_parameters: true },
+  })
+  expect(posts[1]).not.toHaveProperty('reasoning.max_tokens')
+  expect(nanoProviderReads).toEqual([`/api/models/${encodeURIComponent(model)}/providers`])
+})
+
+for (const gesture of ['Save', 'Shift-click'] as const) {
+  test(`${gesture} overwrites an OpenRouter preset with a NanoGPT-only model and connection`, async ({
+    page,
+  }) => {
+    const sharedModel = 'openai/gpt-5.4'
+    const nanoOnly = 'test/nanogpt-preset-only'
+    await page.context().route('https://api.nano-gpt.com/api/**', async (route) => {
+      const request = route.request()
+      const path = new URL(request.url()).pathname
+      await route.fulfill({
+        headers: {
+          'access-control-allow-origin': '*',
+          'access-control-allow-headers': 'authorization,content-type',
+        },
+        json: {
+          data: path === '/api/v1/models' ? [modelRow(sharedModel), modelRow(nanoOnly)] : [],
+        },
+      })
+    })
+    await seedFirstRun(page, { model: sharedModel })
+    await openSettingsPanel(page)
+    const breadcrumb = page.locator('[data-ui="preset-breadcrumb-button"]')
+    const presetName = (await breadcrumb.locator('strong').textContent())?.trim()
+    if (!presetName || presetName === 'none') throw new Error('Default preset missing')
+    const openRouter = await readLatestChatSettings(page)
+    await page.locator('[data-role="settings-pane-close"]').click()
+    await addConnectionThroughGui(page, 'nanogpt', {
+      key: 'test-nanogpt-key',
+      expectedName: 'NanoGPT',
+    })
+    await openSettingsPanel(page)
+    await expect(breadcrumb).toContainText(presetName)
+    await expect(page.locator('[data-ui="preset-diverged"]')).toBeVisible()
+
+    if (gesture === 'Save') {
+      await pickModel(page, nanoOnly)
+      await breadcrumb.click()
+      await page.getByTitle('Save current settings to this preset', { exact: true }).click()
+    } else {
+      await page
+        .locator('[data-ui="picker-row-pick"]')
+        .filter({ hasText: nanoOnly })
+        .click({
+          modifiers: ['Shift'],
+        })
+    }
+    await expect(page.locator('[data-ui="preset-diverged"]')).toHaveCount(0)
+    await expectStoredModel(page, nanoOnly)
+    const saved = await readLatestChatSettings(page)
+    expect(saved.profileId).not.toBe(openRouter.profileId)
+
+    await pickModel(page, sharedModel)
+    await expectStoredModel(page, sharedModel)
+    await page.reload()
+    await openSettingsPanel(page)
+    await breadcrumb.click()
+    await page
+      .locator('[data-ui="preset-breadcrumb-menu"]')
+      .getByRole('button', { name: presetName, exact: true })
+      .click()
+    await expect(page.locator('[data-ui="preset-breadcrumb-menu"]')).toHaveCount(0)
+    await expect.poll(() => readLatestChatSettings(page)).toEqual(saved)
+    await openConnectionDetail(page)
+    await expect(page.locator('[data-ui="connection-name"]')).toContainText('NanoGPT')
+    await expect(page.locator('[data-ui="picker-row"][data-current="true"]')).toContainText(
+      nanoOnly,
+    )
+  })
+}
+
 test('UI crosswalks Claude between OpenRouter and Anthropic in both directions', async ({
   page,
 }) => {

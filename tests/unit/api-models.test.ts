@@ -4,6 +4,7 @@ import {
   normalizeEndpoint,
   normalizeEndpointsResponse,
   normalizeModelsResponse,
+  readOpenRouterModelReasoning,
 } from '../../src/api/providers'
 import type { ConnectionProfile } from '../../src/core/types'
 
@@ -160,6 +161,41 @@ describe('normalizeEndpointsResponse', () => {
 })
 
 describe('normalizeModelsResponse', () => {
+  it('disambiguates model-level reasoning options, a null effort list, and an absent field', () => {
+    const raw = {
+      data: [
+        {
+          id: 'z-ai/glm-5.3',
+          reasoning: {
+            mandatory: true,
+            default_enabled: true,
+            default_effort: 'max',
+            supported_efforts: ['low', 'high', 'max'],
+          },
+        },
+        { id: 'test/all', reasoning: { supported_efforts: null, supports_max_tokens: true } },
+        { id: 'test/always', reasoning: { mandatory: true } },
+        { id: 'test/unknown' },
+      ],
+    }
+    const rows = normalizeModelsResponse(raw, 'openrouter')
+    expect(rows[0]?.reasoning).toEqual({
+      canDisable: false,
+      defaultEnabled: true,
+      defaultEffort: 'max',
+      efforts: ['low', 'high', 'max'],
+      supportsBudget: false,
+    })
+    expect(rows[1]?.reasoning).toMatchObject({
+      efforts: ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'],
+      supportsBudget: true,
+    })
+    expect(rows[2]?.reasoning?.efforts).toEqual([])
+    expect(rows[3]?.reasoning).toBeUndefined()
+    expect(readOpenRouterModelReasoning(raw, 'z-ai/glm-5.3')).toEqual(rows[0]?.reasoning)
+    expect(readOpenRouterModelReasoning(raw, 'z-ai/glm-5.3:thinking')).toBeUndefined()
+  })
+
   it('extracts model ids + capability fields', () => {
     const models = normalizeModelsResponse({
       data: [
