@@ -6,6 +6,7 @@ import { cloneWorkspaceSeedTemplate } from './workspace-seed'
 test('native departure during a cold module load keeps the requested destination', async ({
   page,
   browserName,
+  runtimeDiagnosticAllowances,
   workspaceSeedTemplate,
 }) => {
   const backup = cloneWorkspaceSeedTemplate(await workspaceSeedTemplate(), {})
@@ -38,6 +39,13 @@ test('native departure during a cold module load keeps the requested destination
   })
   try {
     await Promise.all([page.waitForRequest(modulePattern), restoreWorkspaceThroughUi(page, backup)])
+    if (browserName === 'firefox') {
+      runtimeDiagnosticAllowances.push({
+        category: 'console-other',
+        message:
+          '^\\[JavaScript Warning: "Loading failed for the module with source “http://127\\.0\\.0\\.1:\\d+/assets/browser-configuration-domain-[^/”]+\\.js”\\." \\{file: "http://127\\.0\\.0\\.1:\\d+/assets/index-[^/"]+\\.js" line: 0\\}\\]$',
+      })
+    }
     await page.goto('/', { waitUntil: 'domcontentloaded' })
     await expect(page).toHaveURL(new URL('/', page.url()).href)
     await expect(page.locator('[data-ui="empty-state"]')).toBeVisible()

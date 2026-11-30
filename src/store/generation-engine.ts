@@ -268,6 +268,7 @@ interface DispatchState {
   readonly apiKey: string
   readonly generation: DispatchedGenerationMeta
   readonly dispatchHeader: MessageHeaderRow
+  readonly keyRevisions: ReadonlyMap<KeyId, number>
   readonly calibration: CalibrationDispatchEvidence
   readonly continuation?: ContinuationPlanningState
 }
@@ -633,6 +634,23 @@ async function runGeneration(input: {
                 const reasoningVisibility = streamLeaseReasoningVisibility(
                   (streamLease as StreamLeaseHandle).lease,
                 )
+                const keyRevision = selectedKeyId
+                  ? dispatchState?.keyRevisions.get(selectedKeyId)
+                  : undefined
+                const nanoGptBilling =
+                  dispatchState?.profile.kind === 'nanogpt' &&
+                  dispatchState.requestPlan.apiUsed === 'chat' &&
+                  accumulator.generationId &&
+                  selectedKeyId &&
+                  keyRevision !== undefined
+                    ? {
+                        requestId: accumulator.generationId,
+                        profileId: dispatchState.profile.id,
+                        keyId: selectedKeyId,
+                        keyRevision,
+                        baseUrl: dispatchState.profile.baseUrl,
+                      }
+                    : undefined
                 return projectAttemptTerminal(
                   strategy === 'continue'
                     ? {
@@ -655,6 +673,7 @@ async function runGeneration(input: {
                           ? { apiUsed: dispatchState.requestPlan.apiUsed }
                           : {}),
                         ...(selectedKeyId ? { selectedKeyId } : {}),
+                        ...(nanoGptBilling ? { nanoGptBilling } : {}),
                       }
                     : {
                         kind: 'generation',
@@ -685,6 +704,7 @@ async function runGeneration(input: {
                           : {}),
                         attachmentRefs: runtime.assistantAttachmentRefs,
                         ...(selectedKeyId ? { selectedKeyId } : {}),
+                        ...(nanoGptBilling ? { nanoGptBilling } : {}),
                         ...(dispatchState && selectedKeyId
                           ? {
                               requestCredential: {
@@ -1254,6 +1274,11 @@ async function planAndDispatch(
   requestPlan.wire = {}
   return {
     profile: context.profile,
+    keyRevisions: new Map(
+      context.keyRecords.flatMap((record) =>
+        record ? [[record.id, record.materialRevision ?? 0] as const] : [],
+      ),
+    ),
     requestPlan,
     dispatchPlan,
     keyCandidates,

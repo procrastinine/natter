@@ -17,12 +17,12 @@ export const INTERACTION_EFFECT_KINDS = Object.freeze([
 
 export const INTERACTION_REVIEW_BASELINE = Object.freeze({
   schemaVersion: 5,
-  exactSiteCount: 862,
-  sourceCount: 60,
-  exactSiteIdSha256: 'a410a607e615f346872f8e5389260202e846b1acdf94dab76654323cca4b0e53',
-  sourceFactSha256: 'c177201277c8371467d245aaf96441da5fe8dd2cceab4e34e858813cfe9488f0',
+  exactSiteCount: 885,
+  sourceCount: 61,
+  exactSiteIdSha256: '553e2724cda1ec70bf42e984f9559f4276a588f37716fb1ea4355dacee6c887a',
+  sourceFactSha256: '5adda0b2aeb663be74172f1d316edb08dbdd0ca6b1953cfea142a76f8e43fa09',
   presentationDefinitionSha256: '149f270b61a932f0ff2c6459725df46c9abc50fc7b9e793436e6b388d0a3b767',
-  interactionOutcomeSha256: 'ac105ba25e7faec94a70bed010d452cffaab8cb15d701190fbca2f2d50c314c7',
+  interactionOutcomeSha256: '271c1dce8c79a6ea25357d12841f7aee0eea128c16659b7a7c8d5ebe3d822472',
   disposition:
     'Any source interaction or analyzed handler-fact drift reopens classification review before the baseline may be updated.',
 })

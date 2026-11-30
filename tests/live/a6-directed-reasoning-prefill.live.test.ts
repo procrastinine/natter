@@ -404,7 +404,8 @@ function endpointMaxCost(
   )
 }
 
-describe.skipIf(!LIVE).sequential('A6 directed reasoning and prefill live matrix', () => {
+const liveSuite = describe.skipIf(!LIVE)
+liveSuite('A6 directed reasoning and prefill live matrix', { concurrent: false }, () => {
   beforeAll(() => {
     keys = loadKeys()
   })

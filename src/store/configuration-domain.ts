@@ -10,6 +10,7 @@ import { cloneDefaultChatSettings } from '../core/defaults'
 import { GLOBAL_PREFERENCE_KEYS } from '../core/global-settings'
 import {
   forceEquivalentModelIdForConnection,
+  pickNanoGptEquivalentModelId,
   resolveModelIdFromCatalog,
 } from '../core/model-selection'
 import { defaultApiForProfile, withProfileApiDefaults } from '../core/provider-defaults'
@@ -57,6 +58,18 @@ class ConfigurationDomainError extends Error {
     super(configurationErrorMessage(result))
     this.name = 'ConfigurationDomainError'
     this.result = result
+  }
+}
+
+export class NanoGptSwitchReview extends Error {
+  readonly privacyGap: boolean
+  readonly modelGap: boolean
+
+  constructor(privacyGap: boolean, modelGap: boolean) {
+    super('Review the NanoGPT connection switch.')
+    this.name = 'NanoGptSwitchReview'
+    this.privacyGap = privacyGap
+    this.modelGap = modelGap
   }
 }
 
@@ -185,6 +198,8 @@ export interface ConfigurationApplication {
     chatId: ChatId
     profileId: ProfileId
     isCurrent?: () => boolean
+    allowPrivacyChange?: boolean
+    allowModelChange?: boolean
     now?: number
   }): Promise<
     | ConfigurationDomainResult<'chat.switch-profile'>
@@ -540,7 +555,45 @@ export function createConfigurationApplication(
         if (input.isCurrent && !input.isCurrent()) {
           return { kind: 'configuration-noop' } as const
         }
-        const model = profileSwitchModel(plan)
+        let api = defaultApiForProfile(plan.profile)
+        let model: ConfigurationChatSwitchCommand['model']
+        if (plan.nanoGptSourceKind && plan.chat.settings.model) {
+          const sourceKind = plan.nanoGptSourceKind
+          const targetKind = plan.profile.kind
+          const privacyGap =
+            sourceKind === 'nanogpt' &&
+            targetKind !== 'nanogpt' &&
+            targetKind !== 'openrouter' &&
+            plan.chat.settings.nanogpt?.privateRouting !== false
+          const id = plan.cachedModels
+            ? pickNanoGptEquivalentModelId(
+                plan.chat.settings.model,
+                sourceKind,
+                targetKind,
+                normalizeModelsResponse(plan.cachedModels.payload, targetKind),
+              )
+            : undefined
+          const modelGap = id === null
+          if ((privacyGap && !input.allowPrivacyChange) || (modelGap && !input.allowModelChange)) {
+            throw new NanoGptSwitchReview(privacyGap, modelGap)
+          }
+          model =
+            id === undefined ? pendingProfileSwitchModel(plan) : { kind: 'resolved', id: id ?? '' }
+          const sourceApi = plan.chat.settings.api
+          if (
+            sourceApi === 'chat' ||
+            (sourceApi === 'responses' &&
+              ['nanogpt', 'openrouter', 'openai-compatible'].includes(targetKind))
+          )
+            api = sourceApi
+          if (
+            sourceApi === 'anthropic-messages' &&
+            (targetKind === 'nanogpt' || targetKind === 'anthropic')
+          )
+            api = sourceApi
+        } else {
+          model = profileSwitchModel(plan)
+        }
         const command: ConfigurationChatSwitchCommand = {
           kind: 'chat.switch-profile',
           chatId: input.chatId,
@@ -549,7 +602,7 @@ export function createConfigurationApplication(
           previousProfileId: plan.chat.settings.profileId,
           previousModelResolutionTarget: plan.chat.modelResolution?.target ?? null,
           target: plan.target,
-          api: defaultApiForProfile(plan.profile),
+          api,
           model,
           expectedConfigurationVersion: plan.chat.configurationVersion ?? 0,
           now: input.now ?? Date.now(),
@@ -1061,7 +1114,7 @@ function profileSwitchModel(
 ): ConfigurationChatSwitchCommand['model'] {
   const sourceModelId = plan.chat.settings.model
   const cachedCandidates = plan.cachedModels
-    ? normalizeModelsResponse(plan.cachedModels.payload)
+    ? normalizeModelsResponse(plan.cachedModels.payload, plan.profile.kind)
     : null
   const candidates =
     cachedCandidates ?? listBundledEntries(plan.profile.kind).map((entry) => ({ id: entry.id }))
@@ -1078,13 +1131,22 @@ function profileSwitchModel(
   if (candidates.length === 1 && candidates[0]) {
     return { kind: 'resolved', id: candidates[0].id }
   }
+  return pendingProfileSwitchModel(plan)
+}
+
+function pendingProfileSwitchModel(
+  plan: ConfigurationProfileSwitchPlan,
+): ConfigurationChatSwitchCommand['model'] {
   return {
     kind: 'pending',
     immediateId: '',
     resolution: {
       intentId: newId(),
       target: structuredClone(plan.target),
-      sourceModelId,
+      sourceModelId: plan.chat.settings.model,
+      ...(plan.nanoGptSourceKind && plan.chat.settings.model
+        ? { nanoGptSourceKind: plan.nanoGptSourceKind }
+        : {}),
       expectedConfigurationVersion: (plan.chat.configurationVersion ?? 0) + 1,
     },
   }

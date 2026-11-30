@@ -39,8 +39,8 @@ export function vitestProjects(options = {}) {
 }
 
 export function vitestProjectConfigurations(projects, createConfig) {
-  return projects.map(({ project, files, setupFiles }) =>
-    createConfig({
+  return projects.map(({ project, files, setupFiles }) => ({
+    ...createConfig({
       test: {
         name: project,
         environment: project === 'node' ? 'node' : 'jsdom',
@@ -51,7 +51,8 @@ export function vitestProjectConfigurations(projects, createConfig) {
         include: [...files],
       },
     }),
-  )
+    extends: false,
+  }))
 }
 
 const NODE_CANDIDATE_PATH = /^(?:src\/|scripts\/|tests\/(?:unit|helpers)\/)/u

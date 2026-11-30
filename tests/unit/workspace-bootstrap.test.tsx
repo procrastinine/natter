@@ -20,6 +20,35 @@ function deferred<T>() {
   return { promise, resolve, reject }
 }
 
+function Presentation({ events }: { events: string[] }) {
+  useLayoutEffect(() => {
+    events.push('presentation-committed')
+  }, [events])
+  return <div>Ready presentation</div>
+}
+
+function CatalogConsumer({ events }: { events: string[] }) {
+  useChatCatalogSearch({
+    surface: 'sidebar',
+    query: '',
+    scope: 'last-updated-branch',
+    filters: DEFAULT_SEARCH_FILTERS,
+    enabled: false,
+  })
+  useEffect(
+    () => () => {
+      events.push('catalog-consumer-cleanup')
+    },
+    [events],
+  )
+  return <div>Mounted catalog consumer</div>
+}
+
+function FlakyRoot({ shouldThrow }: { shouldThrow: () => boolean }) {
+  if (shouldThrow()) throw new Error('render failed')
+  return <div>Rendered after retry</div>
+}
+
 afterEach(() => {
   vi.restoreAllMocks()
 })
@@ -27,19 +56,13 @@ afterEach(() => {
 describe('WorkspaceBootstrap', () => {
   it('acknowledges readiness only after the opened presentation commits', async () => {
     const events: string[] = []
-    function Presentation() {
-      useLayoutEffect(() => {
-        events.push('presentation-committed')
-      }, [])
-      return <div>Ready presentation</div>
-    }
 
     render(
       <WorkspaceBootstrap
         openWorkspace={() => Promise.resolve()}
         onReady={() => events.push('workspace-ready')}
       >
-        <Presentation />
+        <Presentation events={events} />
       </WorkspaceBootstrap>,
     )
 
@@ -134,26 +157,10 @@ describe('WorkspaceBootstrap', () => {
 
   it('unmounts mounted catalog consumers before clear disposes terminal session owners', async () => {
     const events: string[] = []
-    function CatalogConsumer() {
-      useChatCatalogSearch({
-        surface: 'sidebar',
-        query: '',
-        scope: 'last-updated-branch',
-        filters: DEFAULT_SEARCH_FILTERS,
-        enabled: false,
-      })
-      useEffect(
-        () => () => {
-          events.push('catalog-consumer-cleanup')
-        },
-        [],
-      )
-      return <div>Mounted catalog consumer</div>
-    }
     render(
       <StrictMode>
         <WorkspaceBootstrap openWorkspace={() => Promise.resolve()}>
-          <CatalogConsumer />
+          <CatalogConsumer events={events} />
         </WorkspaceBootstrap>
       </StrictMode>,
     )
@@ -310,14 +317,10 @@ describe('WorkspaceBootstrap', () => {
   it('catches a root render failure and can retry rendering without reopening storage', async () => {
     vi.spyOn(console, 'error').mockImplementation(() => {})
     let shouldThrow = true
-    function FlakyRoot() {
-      if (shouldThrow) throw new Error('render failed')
-      return <div>Rendered after retry</div>
-    }
     const openWorkspace = vi.fn().mockResolvedValue(undefined)
     render(
       <WorkspaceBootstrap openWorkspace={openWorkspace}>
-        <FlakyRoot />
+        <FlakyRoot shouldThrow={() => shouldThrow} />
       </WorkspaceBootstrap>,
     )
 

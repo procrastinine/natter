@@ -1,6 +1,7 @@
 import Dexie, { type Transaction } from 'dexie'
 import { normalizeModelsResponse } from '../api/providers'
 import { modelCatalogQueryForConnectionKind, modelsCacheKey } from '../core/cache-keys'
+import { isRouterKind } from '../core/connection-defaults'
 import { connectionDispatchKeyRefs } from '../core/connection-dispatch-proof'
 import { assertCanonicalGeneratedOutputMessage } from '../core/generated-output-localization'
 import {
@@ -14,6 +15,7 @@ import { messageTreeIndexFields } from '../core/message-tree-index'
 import { fixedConversationSelectionTarget } from '../core/messages'
 import { tokenCalibrationKey } from '../core/model-ids'
 import { pickEquivalentModelId } from '../core/model-selection'
+import { nanoGptModelEntry } from '../core/provider-defaults'
 import {
   isStaticTextTemplateId,
   normalizeTextTemplateConfig,
@@ -192,7 +194,7 @@ async function captureGenerationConnectionEvidence(
   ) =>
     row?.profileId === profile.id && row.modelId === modelId && row.profileRevision === revisionKey
   const [endpoints, privacy] = await Dexie.Promise.all([
-    profile.kind !== 'openrouter'
+    !isRouterKind(profile.kind)
       ? Dexie.Promise.resolve(undefined)
       : matchesIdentity(intent.discovery?.endpoints)
         ? Dexie.Promise.resolve(intent.discovery?.endpoints)
@@ -249,12 +251,15 @@ async function captureGenerationPlanningSnapshot(
   const modelsQueryKey = modelsCacheKey(modelCatalogQueryForConnectionKind(profile.kind))
   const modelRows =
     modelsRow?.profileRevision === discoveryRevisionKey
-      ? normalizeModelsResponse(modelsRow.payload)
+      ? normalizeModelsResponse(modelsRow.payload, profile.kind)
       : null
   const equivalentModelId = modelRows ? pickEquivalentModelId(modelId, modelRows) : null
-  const selectedModelRow = equivalentModelId
-    ? modelRows?.find((row) => row.id === equivalentModelId)
-    : undefined
+  const selectedModelRow =
+    profile.kind === 'nanogpt' && modelRows
+      ? nanoGptModelEntry(modelId, modelRows)
+      : equivalentModelId
+        ? modelRows?.find((row) => row.id === equivalentModelId)
+        : undefined
   const discovery: GenerationPlanningSnapshot['discovery'] = {
     revision: discoveryRevision,
     models:

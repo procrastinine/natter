@@ -16,7 +16,7 @@ import type {
   ResponsesResultWire,
   ResponsesStreamChunk,
 } from './types'
-import { videoGeneration } from './video-generation'
+import { nanoGptMediaGeneration, videoGeneration } from './video-generation'
 
 export type AssistantStreamChunk =
   | ChatStreamChunk
@@ -132,7 +132,15 @@ export function openAssistantRequestStream(
       },
     )
   }
-  if (requestPlan.transport === 'openrouter-video') {
+  if (requestPlan.transport === 'nanogpt-image' || requestPlan.transport === 'nanogpt-audio') {
+    return nanoGptMediaGeneration(
+      ctx,
+      requestPlan.wire as Parameters<typeof nanoGptMediaGeneration>[1],
+      requestPlan.transport === 'nanogpt-image' ? 'image' : 'audio',
+      { ...(diagnosticId ? { diagnosticId } : {}), ...(signal ? { signal } : {}) },
+    )
+  }
+  if (requestPlan.kind === 'video-generation') {
     return videoGeneration(ctx, requestPlan.wire as Parameters<typeof videoGeneration>[1], {
       ...(diagnosticId ? { diagnosticId } : {}),
       ...(signal ? { signal } : {}),
@@ -208,7 +216,11 @@ function dispatchAssistantRequestOnce(input: AssistantDispatchInput): Promise<As
       ...(signal ? { signal } : {}),
     })
   }
-  if (requestPlan.transport === 'openrouter-video') {
+  if (
+    requestPlan.kind === 'video-generation' ||
+    requestPlan.kind === 'image-generation' ||
+    requestPlan.kind === 'audio-generation'
+  ) {
     throw new Error('runAssistantRequestOnce: video generation is an asynchronous streaming route')
   }
   return chatCompletionsOnce(ctx, requestPlan.wire as Parameters<typeof chatCompletionsOnce>[1], {

@@ -1985,7 +1985,8 @@ function computeTotalCostUsd(messages: readonly Pick<Message, 'deleted' | 'gener
   let total = 0
   for (const message of messages) {
     if (message.deleted) continue
-    total += message.generation?.cost ?? 0
+    total +=
+      (message.generation?.usage?.currency ?? 'USD') === 'USD' ? (message.generation?.cost ?? 0) : 0
   }
   return total
 }
@@ -2940,13 +2941,13 @@ async function readDefaultConfigurationPresetId(
   const table = tx.table<ConfigurationPresetCatalogProjectionRow, PresetId>(
     'configurationPresetCatalogRows',
   )
-  const scoped = profileId
-    ? await table
-        .where('[connectionProfileId+activeKey+defaultTier+defaultTime+id]')
-        .between(...scalarCompoundIndexBetween([profileId, 1], [profileId, 1], 5))
-        .first()
-    : undefined
-  if (scoped) return scoped.id
+  if (profileId) {
+    const scoped = await table
+      .where('[connectionProfileId+activeKey+defaultTier+defaultTime+id]')
+      .between(...scalarCompoundIndexBetween([profileId, 1], [profileId, 1], 5))
+      .first()
+    return scoped?.id ?? null
+  }
   const global = await table
     .where('[activeKey+defaultTier+defaultTime+id]')
     .between(...scalarCompoundIndexBetween([1], [1], 4))
@@ -4420,7 +4421,11 @@ async function chatPreviewInTransaction(tx: Transaction, chatId: ChatId): Promis
 }
 
 function messageCost(message: Pick<Message, 'deleted' | 'generation'>): number {
-  return message.deleted ? 0 : (message.generation?.cost ?? 0)
+  return message.deleted
+    ? 0
+    : (message.generation?.usage?.currency ?? 'USD') === 'USD'
+      ? (message.generation?.cost ?? 0)
+      : 0
 }
 
 function recordMessageSummaryDeltas(
@@ -7023,6 +7028,10 @@ class BrowserWorkspaceRepository implements WorkspaceRepository {
           tx.table<ConnectionProfile, ProfileId>('profiles').get(profileId),
         ])
         if (!chat || !profile) return undefined
+        const sourceProfile =
+          chat.settings.profileId === profileId
+            ? profile
+            : await tx.table<ConnectionProfile, ProfileId>('profiles').get(chat.settings.profileId)
         const key = profile.apiKeyRef
           ? await tx.table<KeyRecord, KeyId>('keys').get(profile.apiKeyRef)
           : undefined
@@ -7040,6 +7049,9 @@ class BrowserWorkspaceRepository implements WorkspaceRepository {
               : { modelResolution: structuredClone(chat.modelResolution) }),
           },
           profile: { kind: profile.kind, baseUrl: profile.baseUrl },
+          ...(sourceProfile && (profile.kind === 'nanogpt' || sourceProfile.kind === 'nanogpt')
+            ? { nanoGptSourceKind: sourceProfile.kind }
+            : {}),
           target,
           requestKeyId: profile.apiKeyRef ?? null,
           ...(cachedModels?.profileRevision === connectionDiscoveryRevisionKey(target)
@@ -7113,6 +7125,9 @@ class BrowserWorkspaceRepository implements WorkspaceRepository {
               intentId: resolution.intentId,
               target: resolution.target,
               sourceModelId: resolution.sourceModelId,
+              ...(resolution.nanoGptSourceKind
+                ? { nanoGptSourceKind: resolution.nanoGptSourceKind }
+                : {}),
               expectedConfigurationVersion: resolution.expectedConfigurationVersion,
             },
           ]

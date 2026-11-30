@@ -18,6 +18,8 @@ export default defineConfig((environment) => {
         ...(proofPath ? { allowOnly: false } : {}),
         globals: false,
         css: false,
+        clearMocks: false,
+        fsModuleCache: false,
         // Node's BroadcastChannel crosses worker_threads within a single process,
         // which makes the default `threads` pool leak cross-tab broadcast events
         // between parallel test files. Forks give each file its own process and

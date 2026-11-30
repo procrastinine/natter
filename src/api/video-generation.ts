@@ -13,11 +13,17 @@ import {
   fetchWithTimeout,
   type ProviderDispatchResult,
   readErrorResponseJson,
+  readResponseBlob,
 } from './client'
 import { deferAdapterRequest } from './deferred-request'
 import { normalizeError } from './errors'
 import { decodeProviderJson } from './sse'
-import type { CallOpts, ChatCompletionUsageWire, ChatStreamChunk } from './types'
+import type {
+  CallOpts,
+  ChatCompletionChoiceWire,
+  ChatCompletionUsageWire,
+  ChatStreamChunk,
+} from './types'
 
 interface VideoGenerationContext extends ApiKeyDispatchContext {
   profile: ConnectionProfile
@@ -65,6 +71,7 @@ interface PostedVideoGeneration {
 const POLL_INTERVAL_MS = 10_000
 function videoGenerationUrl(profile: ConnectionProfile): string {
   const base = profile.baseUrl.replace(/\/+$/, '')
+  if (profile.kind === 'nanogpt') return new URL('/api/generate-video', base).href
   return `${base}/videos`
 }
 
@@ -86,7 +93,14 @@ function postVideoGeneration(
       opts,
       authHeaderName: 'Authorization',
     }),
-  )
+  ).then((posted) => {
+    if (ctx.profile.kind !== 'nanogpt') return posted
+    const runId = posted.job.runId ?? posted.job.id
+    if (typeof runId !== 'string') return posted
+    const url = new URL('/api/video/status', ctx.profile.baseUrl)
+    url.searchParams.set('requestId', runId)
+    return { ...posted, job: { ...posted.job, id: runId, polling_url: url.href } }
+  })
 }
 
 async function finishVideoPost(
@@ -106,6 +120,82 @@ async function finishVideoPost(
     if (debugTrace) logStreamDebugError(debugTrace, error, { phase: 'dispatch' })
     throw error
   }
+}
+
+function normalizeNanoGptVideoStatus(job: VideoGenerationJobWire): VideoGenerationJobWire {
+  const data = job.data as
+    | {
+        status?: string
+        output?: { video?: { url?: string } }
+        cost?: number
+        currency?: string
+        error?: unknown
+      }
+    | undefined
+  const videoUrl = data?.output?.video?.url
+  const paymentSource = data?.currency ?? job.paymentSource
+  return {
+    ...(typeof job.requestId === 'string' ? { id: job.requestId } : {}),
+    status: data?.status?.toLowerCase() ?? 'pending',
+    ...(typeof videoUrl === 'string' && videoUrl.startsWith('https://')
+      ? { urls: [videoUrl] }
+      : {}),
+    ...(typeof data?.cost === 'number' && (paymentSource === 'USD' || paymentSource === 'XNO')
+      ? { usage: { cost: data.cost, currency: paymentSource } }
+      : {}),
+    error: data?.error,
+  }
+}
+
+export function nanoGptMediaGeneration(
+  ctx: VideoGenerationContext,
+  req: { model: string; [field: string]: unknown },
+  modality: 'image' | 'audio',
+  opts: CallOpts = {},
+): AsyncGenerator<ChatStreamChunk, void, unknown> {
+  return deferAdapterRequest(req, async function* (request) {
+    const base = ctx.profile.baseUrl.replace(/\/+$/u, '')
+    const path = modality === 'image' ? 'images' : 'audio/speech'
+    const { response } = await dispatchProviderJsonRequest({
+      adapter: 'chat-completions',
+      context: ctx,
+      url: `${base}/${path}`,
+      request,
+      opts,
+      authHeaderName: 'Authorization',
+    })
+    let delta: NonNullable<ChatCompletionChoiceWire['delta']>
+    if (modality === 'image') {
+      const body = await decodeProviderJson<{ data?: Array<{ url?: string; b64_json?: string }> }>(
+        response,
+      )
+      const images = (body.data ?? []).flatMap((item) => {
+        const url =
+          typeof item.url === 'string' && item.url.startsWith('https://')
+            ? item.url
+            : typeof item.b64_json === 'string'
+              ? `data:image/png;base64,${item.b64_json}`
+              : null
+        return url ? [{ image_url: { url }, type: 'image_url' }] : []
+      })
+      if (!images.length) throw new Error('NanoGPT did not return an image.')
+      delta = { images }
+    } else {
+      const blob = await readResponseBlob(response)
+      if (!blob.type.startsWith('audio/') || !blob.size)
+        throw new Error('NanoGPT did not return an audio file.')
+      const bytes = new Uint8Array(await blob.arrayBuffer())
+      let data = ''
+      for (let index = 0; index < bytes.length; index += 24_576) {
+        data += btoa(String.fromCharCode(...bytes.subarray(index, index + 24_576)))
+      }
+      delta = { audio: { data, format: blob.type === 'audio/wav' ? 'wav' : 'mp3' } }
+    }
+    yield {
+      type: 'delta',
+      chunk: { model: request.model, choices: [{ index: 0, delta, finish_reason: 'stop' }] },
+    }
+  })
 }
 
 async function getVideoGeneration(
@@ -160,7 +250,8 @@ async function getVideoGeneration(
         httpStatus: response.status,
       })
     }
-    const job = await decodeProviderJson<VideoGenerationJobWire>(response)
+    const raw = await decodeProviderJson<VideoGenerationJobWire>(response)
+    const job = ctx.profile.kind === 'nanogpt' ? normalizeNanoGptVideoStatus(raw) : raw
     if (ctx.debugTrace) {
       logStreamDebug(ctx.debugTrace, 'poll', () => ({
         attemptIndex,
@@ -275,6 +366,7 @@ function failedChunk(job: VideoGenerationJobWire, model: string, message: string
 function normalizeVideoUsage(usage: VideoGenerationJobWire['usage']): ChatCompletionUsageWire {
   const out: ChatCompletionUsageWire = {}
   if (typeof usage?.cost === 'number') out.cost = usage.cost
+  if (typeof usage?.currency === 'string') out.currency = usage.currency
   return out
 }
 

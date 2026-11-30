@@ -344,6 +344,10 @@ describe('chat preset catalog, archive, order, and MRU selection', () => {
     ).toBe(scoped.id)
     expect((await resolveSeed({ profileId: profileA })).preset?.id).toBe(scoped.id)
     expect((await resolveSeed()).preset?.id).toBe(globalMru.id)
+    const withoutPreset = await fakeProfileId('No preset')
+    const resolved = await resolveSeed({ profileId: withoutPreset })
+    expect(resolved.profile?.id).toBe(withoutPreset)
+    expect(resolved.preset).toBeNull()
   })
 })
 

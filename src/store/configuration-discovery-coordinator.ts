@@ -1,5 +1,6 @@
 import { readCachedPrivacyPayload } from '../api/privacy-scrape'
 import { modelCatalogQueryForConnectionKind, modelsCacheKey } from '../core/cache-keys'
+import { isRouterKind } from '../core/connection-defaults'
 import type { CorsProxyConfig } from '../core/cors-proxy'
 import { isCorsProxyDisabled } from '../core/cors-proxy'
 import { isFreeModel } from '../core/model-predicates'
@@ -309,7 +310,7 @@ export class ConfigurationDiscoveryCoordinator {
     const modelId = surface.modelId
     const logicalTargetKey = routingLogicalTargetKey(profile.id, modelId)
     const endpoints =
-      profile.kind === 'openrouter' && profile.supportsEndpointsApi
+      isRouterKind(profile.kind) && profile.supportsEndpointsApi
         ? {
             logicalTargetKey,
             targetKey: JSON.stringify(['endpoints', profile.id, revisionKey, modelId]),

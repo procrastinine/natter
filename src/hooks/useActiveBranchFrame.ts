@@ -131,9 +131,6 @@ export function useActiveBranchFrame({
   const transcriptBoundaryOffset = resolvedActiveBranchSnapshot?.offset ?? null
   const transcriptLoadFailed =
     frame?.failure?.kind === 'transcript' && frame.failure.code === 'read-failed'
-  const acknowledgeActiveRevealRequest = useCallback((request: { revision: string }) => {
-    conversationController.consumePresentationReveal(request.revision, 'transcript')
-  }, [])
   const loadOlderMessageWindow = useCallback(() => {
     if (
       !activeChatId ||
@@ -208,7 +205,6 @@ export function useActiveBranchFrame({
     transcriptPresentationOnly,
     activeTranscriptExists,
     activeRevealRequest,
-    acknowledgeActiveRevealRequest,
     urlPinnedTargetPending,
     transcriptLoadFailed,
     loadOlderMessageWindow,

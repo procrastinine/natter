@@ -16,6 +16,7 @@ import {
   configurationWriteTarget,
 } from '../../app/presentation-interactions'
 import type { EffectiveCapability } from '../../core/capabilities'
+import { supportsNanoGptClaudeCache } from '../../core/provider-defaults'
 import { cacheMinTokensFor } from '../../core/quirks'
 import type { AnthropicCacheSettings, Chat, ConnectionKind } from '../../core/types'
 import { usePresentationInteraction } from '../../hooks/usePresentationInteraction'
@@ -37,7 +38,12 @@ interface CachingPanelProps {
   connectionKind: ConnectionKind
 }
 
-const CACHE_CAPABLE_KINDS: readonly ConnectionKind[] = ['openrouter', 'anthropic', 'google']
+const CACHE_CAPABLE_KINDS: readonly ConnectionKind[] = [
+  'openrouter',
+  'nanogpt',
+  'anthropic',
+  'google',
+]
 
 type Family = 'anthropic' | 'gemini' | 'openai' | 'unsupported'
 
@@ -108,8 +114,20 @@ export function CachingPanel({ chat, capability, connectionKind }: CachingPanelP
   if (!chat.settings.model) return null
   if (family === 'unsupported') return null
   if (family === 'openai') return null
+  const nanoGpt = connectionKind === 'nanogpt'
+  const nanoGptMessages = nanoGpt && chat.settings.api === 'anthropic-messages'
+  if (
+    nanoGpt &&
+    (!supportsNanoGptClaudeCache(chat.settings.model) || chat.settings.api === 'responses')
+  ) {
+    return null
+  }
 
   const cacheEnabled = cache.mode !== 'off'
+  const modes =
+    nanoGpt && !nanoGptMessages
+      ? (['off', 'automatic', 'manual'] as const)
+      : (['off', 'on'] as const)
   // `-2` means cache through the second-to-last message, so regenerating the
   // last assistant turn is a cache hit (prefix up to the last user turn is
   // stable). `-1` caches through the last message. Positive values: pin
@@ -118,9 +136,10 @@ export function CachingPanel({ chat, capability, connectionKind }: CachingPanelP
     <div data-ui="settings-section" data-ui-section={`caching-${family}`}>
       <h3>Caching</h3>
       <div data-ui="segmented">
-        {(['off', 'on'] as const).map((m) => {
-          const mode = m === 'off' ? 'off' : family === 'anthropic' ? 'automatic' : 'manual'
-          const pressed = m === 'off' ? cache.mode === 'off' : cache.mode !== 'off'
+        {modes.map((m) => {
+          const mode =
+            m !== 'on' ? m : nanoGptMessages || family === 'gemini' ? 'manual' : 'automatic'
+          const pressed = m === 'on' ? cacheEnabled : cache.mode === mode
           return (
             <Button
               key={m}
@@ -134,6 +153,9 @@ export function CachingPanel({ chat, capability, connectionKind }: CachingPanelP
           )
         })}
       </div>
+      {nanoGpt && !nanoGptMessages ? (
+        <p data-ui="helper">Automatic and manual prompt caching use pay-as-you-go billing.</p>
+      ) : null}
       {cacheEnabled && family === 'anthropic' ? (
         <div data-ui="field-group" data-ui-field>
           <span>
@@ -173,7 +195,12 @@ export function CachingPanel({ chat, capability, connectionKind }: CachingPanelP
           />
         </label>
       ) : null}
-      {cacheEnabled && cacheMin !== undefined ? (
+      {cacheEnabled && nanoGpt ? (
+        <p data-ui="helper">
+          The provider sets the minimum prefix length. Check cache reads and writes in message
+          details.
+        </p>
+      ) : cacheEnabled && cacheMin !== undefined ? (
         <p data-ui="helper" data-ui-cache-min>
           Provider minimum: <strong>{cacheMin.toLocaleString()} tokens</strong> per cached block.
         </p>

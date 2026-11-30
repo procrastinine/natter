@@ -448,7 +448,11 @@ export function compileCurrentMessageTransition(
     }),
     summary: Object.freeze({
       wordCount: message.deleted ? 0 : storage.header.bodyWordCount,
-      costUsd: message.deleted ? 0 : (message.generation?.cost ?? 0),
+      costUsd: message.deleted
+        ? 0
+        : (message.generation?.usage?.currency ?? 'USD') === 'USD'
+          ? (message.generation?.cost ?? 0)
+          : 0,
       previewCandidate:
         !message.deleted && message.role === 'user' ? storage.preview.text : undefined,
     }),

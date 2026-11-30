@@ -66,6 +66,7 @@ type ServiceTier = 'auto' | 'default' | 'flex' | 'priority' | 'scale'
 
 export type ConnectionKind =
   | 'openrouter'
+  | 'nanogpt'
   | 'openai-compatible'
   | 'anthropic'
   | 'google'
@@ -533,6 +534,32 @@ export interface PrivacyPrefs {
   byokEnabled: boolean
 }
 
+export interface NanoGptProviderRouting {
+  profileId: ProfileId
+  modelId: string
+  order?: string[]
+  sort?: SortBy
+  dynamicSort?: boolean
+  allowFallbacks?: boolean
+  requireParameters?: boolean
+  minQuantization?: string
+  quantizations?: string[]
+  maxPrice?: { prompt?: number; completion?: number }
+  preferredMinThroughput?: number
+  preferredMaxLatency?: number
+}
+
+export interface NanoGptSettings {
+  privateRouting?: boolean
+  payAsYouGo?: boolean
+  byok?: boolean
+  routing?: NanoGptProviderRouting | undefined
+  cacheCapableOnly?: boolean
+  stickyCacheProvider?: boolean
+  webSearch?: boolean
+  fallbackModels?: string[]
+}
+
 export interface DataPolicy {
   training: boolean
   trainingOpenRouter: boolean
@@ -674,6 +701,7 @@ export interface ChatSettings {
   logitBias?: Record<string, number>
   anthropicCache: AnthropicCacheSettings
   providerPrefs?: ProviderPreferences
+  nanogpt?: NanoGptSettings
   privacy: PrivacyPrefs
   api: ApiVariant
   sessionId?: string
@@ -790,6 +818,7 @@ export interface PendingModelResolution {
   intentId: string
   target: ConfigurationRequestRevision
   sourceModelId: string
+  nanoGptSourceKind?: ConnectionKind
   expectedConfigurationVersion: number
 }
 
@@ -1045,6 +1074,7 @@ export interface ChatUsage {
     rejected_prediction_tokens?: number
   }
   cost?: number
+  currency?: string
   cost_details?: {
     upstream_inference_cost?: number
     upstream_inference_prompt_cost?: number
@@ -1130,7 +1160,16 @@ export interface ProviderOutputItem {
   item: unknown
 }
 
+export interface NanoGptBillingReference {
+  requestId: string
+  profileId: ProfileId
+  keyId: KeyId
+  keyRevision: number
+  baseUrl: string
+}
+
 export interface GenerationMeta {
+  nanoGptBilling?: NanoGptBillingReference
   id?: string
   model?: string
   requestedModel?: string
@@ -1143,6 +1182,8 @@ export interface GenerationMeta {
     | 'anthropic-messages'
     | 'completion'
     | 'video-generation'
+    | 'image-generation'
+    | 'audio-generation'
   delivery?: DeliveryMethod
   status?: 'preparing' | 'streaming' | 'done' | 'error' | 'abort' | 'interrupted'
   integrity?: AttemptIntegrityState
@@ -1190,6 +1231,7 @@ export type ContinuationAttemptApplication =
 
 export interface ContinuationAttemptDraft {
   streamId: string
+  nanoGptBilling?: NanoGptBillingReference
   strategy: ContinuationAttemptStrategy
   status: ContinuationAttemptStatus
   integrity?: AttemptIntegrityState
@@ -1505,6 +1547,8 @@ export type EndpointPrefillCapability =
 
 export interface CapabilityDescriptor {
   supportedParameters: string[]
+  reasoningEfforts?: EffortLevel[]
+  speechVoice?: string
   streaming: 'supported' | 'buffered-only' | 'unsupported'
   contextLength?: number
   maxPromptTokens?: number
@@ -1639,6 +1683,20 @@ export interface ModelEndpoint {
   uptime_last_1d?: number
   latency_last_30m?: PercentileBucket
   throughput_last_30m?: Record<string, unknown>
+  nanogpt?: {
+    available: boolean
+    privacy?: {
+      classification?: string | undefined
+      training?: boolean | undefined
+      retainsPrompts?: boolean | undefined
+    }
+    region?: string | undefined
+    tps?: number | undefined
+    ttftMs?: number | undefined
+    uptimePct?: number | undefined
+    reasoningEfforts?: EffortLevel[] | undefined
+    reasoningAlwaysOn?: boolean | undefined
+  }
   architecture?: {
     input_modalities?: string[]
     output_modalities?: string[]
@@ -1648,6 +1706,15 @@ export interface ModelEndpoint {
 
 export interface ModelListEntry {
   id: string
+  nanogpt?: {
+    aliases: string[]
+    available: boolean
+    maxOutputTokens?: number | undefined
+    reasoningEfforts?: EffortLevel[] | undefined
+    serviceTiers?: string[] | undefined
+    subscriptionIncluded?: boolean | undefined
+    speechVoice?: string | undefined
+  }
   canonicalSlug?: string
   name?: string
   description?: string
@@ -1676,9 +1743,20 @@ export interface EndpointsDescriptor {
   contextLength?: number
   architecture?: ModelEndpoint['architecture']
   endpoints: ModelEndpoint[]
+  nanogpt?: {
+    supportsProviderSelection: boolean
+    auto?: {
+      pricing: ModelEndpoint['pricing']
+      zdrPricing?: ModelEndpoint['pricing']
+      anonymizedPricing?: ModelEndpoint['pricing']
+      tps?: number
+      ttftMs?: number
+    }
+  }
 }
 
 export interface ModelsQuery {
+  detailed?: true
   outputModalities?: readonly string[]
   supportedParameters?: readonly string[]
 }

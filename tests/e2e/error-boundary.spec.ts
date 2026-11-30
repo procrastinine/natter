@@ -22,7 +22,7 @@ test.use({
         category: 'console-other',
         message: '^JSHandle@object$',
         detail:
-          '^argument 1: TypeError: can\'t access property "toLocaleString", s is null(?:\\n|$)',
+          '^argument 1: TypeError: can\'t access property "toLocaleString", [A-Za-z_$][\\w$]* is null(?:\\n|$)',
       },
     ],
   },

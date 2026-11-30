@@ -22,7 +22,7 @@
 // subsequent in-tab cursor changes.
 
 import { type MouseEvent, useSyncExternalStore } from 'react'
-import type { AttachmentId, ChatId, MessageId } from '../core/types'
+import type { AttachmentId, ChatId, MessageId, ProfileId } from '../core/types'
 import { newId } from '../lib/ulid'
 import {
   claimWorkspacePresentationForegroundDemand,
@@ -312,7 +312,7 @@ export type StorageRoute =
 
 export type Route =
   | { kind: 'home' }
-  | { kind: 'new' }
+  | { kind: 'new'; profileId?: ProfileId }
   | { kind: 'chat'; chatId: ChatId; pinnedMessageId?: MessageId }
   | { kind: 'storage'; storage: StorageRoute }
   | { kind: 'unknown'; raw: string }
@@ -320,10 +320,13 @@ export type Route =
 export function parseRoute(hash: string): Route {
   const stripped = hash.startsWith('#') ? hash.slice(1) : hash
   const pathWithQuery = stripped.startsWith('/') ? stripped.slice(1) : stripped
-  const path = pathWithQuery.split('?', 1)[0] ?? ''
+  const [path = '', query] = pathWithQuery.split('?', 2)
   if (path === '' || path === '/') return { kind: 'home' }
   const parts = path.split('/').filter(Boolean)
-  if (parts.length === 1 && parts[0] === 'new') return { kind: 'new' }
+  if (parts.length === 1 && parts[0] === 'new') {
+    const profileId = new URLSearchParams(query).get('connection')
+    return profileId ? { kind: 'new', profileId } : { kind: 'new' }
+  }
   if (parts[0] === 'storage') {
     if (parts.length === 1) return { kind: 'storage', storage: { section: 'overview' } }
     if (parts[1] === 'chats' && parts.length === 2) {
@@ -375,7 +378,7 @@ export function routeToHref(route: Route): string {
     case 'home':
       return '#/'
     case 'new':
-      return '#/new'
+      return route.profileId ? `#/new?connection=${encodeURIComponent(route.profileId)}` : '#/new'
     case 'chat':
       return route.pinnedMessageId
         ? `#/chat/${route.chatId}/message/${route.pinnedMessageId}`
@@ -397,8 +400,8 @@ export function homeHref(): string {
   return routeToHref({ kind: 'home' })
 }
 
-export function newChatHref(): string {
-  return routeToHref({ kind: 'new' })
+export function newChatHref(profileId?: ProfileId | null): string {
+  return routeToHref(profileId ? { kind: 'new', profileId } : { kind: 'new' })
 }
 
 export function storageHref(storage: StorageRoute = { section: 'overview' }): string {

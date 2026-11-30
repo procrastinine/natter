@@ -451,6 +451,35 @@ function HostedToolsSection({
   const { run: runConfigurationWrite } = usePresentationInteraction(configurationWriteInteraction, {
     observePending: false,
   })
+  if (connectionKind === 'nanogpt' && assistantRouteKind === 'chat-completions') {
+    return (
+      <section data-ui="settings-section" data-ui-section="hosted-tools">
+        <h3>NanoGPT tools</h3>
+        <div data-ui="field-group" data-ui-field>
+          <div data-ui="hosted-tool-row">
+            <label data-ui="checkbox-row">
+              <input
+                type="checkbox"
+                checked={chat.settings.nanogpt?.webSearch === true}
+                onChange={(event) => {
+                  const checked = event.currentTarget.checked
+                  runConfigurationWrite({
+                    target: configurationWriteTarget(chat.id, 'nanogpt.webSearch'),
+                    action: () =>
+                      configurationApplication.patchChatSettingsFields(chat.id, [
+                        { path: ['nanogpt', 'webSearch'], value: checked },
+                      ]),
+                  })
+                }}
+              />
+              <span>Web search</span>
+              <InfoDisclosure title="NanoGPT runs the search server-side and bills it separately." />
+            </label>
+          </div>
+        </div>
+      </section>
+    )
+  }
   const config = hostedToolUiConfig({
     connectionKind,
     connectionProfile,
@@ -1407,6 +1436,38 @@ export function ApiModeSection({
     observePending: false,
   })
   if (!profile) return null
+  if (profile.kind === 'nanogpt') {
+    if (!capability.outputModalities.has('text')) return null
+    const choices = [
+      ['chat', 'Chat Completions'],
+      ['responses', 'Responses'],
+      ['anthropic-messages', 'Messages'],
+    ] as const
+    return (
+      <section data-ui="settings-section" data-ui-section="api-mode">
+        <label>
+          API Mode{' '}
+          <select
+            value={chat.settings.api === 'auto' ? 'chat' : chat.settings.api}
+            onChange={(event) => {
+              const api = choices.find(([key]) => key === event.currentTarget.value)?.[0]
+              if (!api) return
+              runConfigurationWrite({
+                target: configurationWriteTarget(chat.id, 'api'),
+                action: () => configurationApplication.patchChatSettings(chat.id, { api }),
+              })
+            }}
+          >
+            {choices.map(([value, label]) => (
+              <option key={value} value={value}>
+                {label}
+              </option>
+            ))}
+          </select>
+        </label>
+      </section>
+    )
+  }
   if (profile.kind === 'google') {
     const resolvedKind = chat.settings.api === 'chat' ? 'chat' : 'gemini-native'
     return (

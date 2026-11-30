@@ -93,6 +93,8 @@ describe('tooling telemetry audit', () => {
     const refresh = readText('scripts/deps-refresh.mjs')
     const workflow = readText('.github/workflows/verify.yml')
     const renovate = readJson<{
+      minimumReleaseAge?: string
+      minimumReleaseAgeBehaviour?: string
       packageRules: Array<{
         matchDepNames?: string[]
         rangeStrategy?: string
@@ -103,9 +105,11 @@ describe('tooling telemetry audit', () => {
       candidate.matchDepNames?.includes('@typescript/native'),
     )
 
-    expect(packageJson.devDependencies['@typescript/native']).toMatch(/^npm:typescript@\^7\./u)
+    expect(packageJson.devDependencies['@typescript/native']).toMatch(
+      /^npm:typescript@(?:\^?7\.\d+\.\d+|7\.\d+\.\d+-beta)$/u,
+    )
     expect(packageJson.devDependencies.typescript).toMatch(/^npm:@typescript\/typescript6@\^6\./u)
-    expect(workspace).toContain('minimumReleaseAge: 1440')
+    expect(workspace).toContain('minimumReleaseAge: 4320')
     expect(workspace).toContain('minimumReleaseAgeStrict: true')
     expect(workspace).toContain('minimumReleaseAgeIgnoreMissingTime: false')
     expect(workspace).toContain('trustPolicy: no-downgrade')
@@ -123,6 +127,8 @@ describe('tooling telemetry audit', () => {
     expect(refresh).toContain('DependencyPnpmRuntimeMismatch')
     expect(workflow).toContain('pnpm verify:ci')
     expect(workflow).not.toContain('pnpm deps:peers')
+    expect(renovate.minimumReleaseAge).toBe('3 days')
+    expect(renovate.minimumReleaseAgeBehaviour).toBe('timestamp-required')
     expect(rule?.matchDepNames).toEqual(['@typescript/native', 'typescript'])
     expect(rule?.rangeStrategy).toBe('in-range-only')
     expect(rule?.allowedVersions).toBeUndefined()

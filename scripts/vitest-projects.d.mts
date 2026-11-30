@@ -21,4 +21,4 @@ export function vitestProjects(options?: VitestProjectOptions): [VitestProjectFi
 export function vitestProjectConfigurations(
   projects: readonly VitestProjectFiles[],
   createConfig: (project: UserWorkspaceConfig) => UserWorkspaceConfig,
-): UserWorkspaceConfig[]
+): (UserWorkspaceConfig & { extends: false })[]

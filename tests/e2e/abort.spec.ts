@@ -6,6 +6,7 @@ import {
   firstChatId,
   readMessages,
   seedFirstRun,
+  seedLinearChat,
   sendMessage,
 } from './helpers'
 
@@ -18,46 +19,68 @@ test.beforeEach(async ({ page }) => {
   await seedFirstRun(page)
 })
 
-test('clicking abort mid-stream persists abortReason="user" and shows the interrupted row', async ({
-  page,
-}) => {
-  const firstFrame = buildSseBody([{ id: 'abort-mid', content: 'before-abort' }], {
-    noDone: true,
-  })
-  await page.evaluate((frame) => {
-    const originalFetch = window.fetch.bind(window)
-    window.fetch = async (input, init) => {
-      const url =
-        typeof input === 'string' ? input : input instanceof Request ? input.url : String(input)
-      if (!url.includes('/api/v1/chat/completions')) return originalFetch(input, init)
-      const encoder = new TextEncoder()
-      return new Response(
-        new ReadableStream({
-          start(controller) {
-            controller.enqueue(encoder.encode(frame))
-          },
-        }),
-        { status: 200, headers: { 'content-type': 'text/event-stream' } },
-      )
+for (const gesture of ['clicking abort mid-stream', 'keyboard Stop after reopening'] as const) {
+  test(`${gesture} persists abortReason="user" and shows the interrupted row`, async ({ page }) => {
+    const existingChat =
+      gesture === 'keyboard Stop after reopening'
+        ? await seedLinearChat(page, { messageCount: 2 })
+        : null
+    const firstFrame = buildSseBody([{ id: 'abort-mid', content: 'before-abort' }], {
+      noDone: true,
+    })
+    await page.evaluate((frame) => {
+      const originalFetch = window.fetch.bind(window)
+      window.fetch = async (input, init) => {
+        const url =
+          typeof input === 'string' ? input : input instanceof Request ? input.url : String(input)
+        if (!url.includes('/api/v1/chat/completions')) return originalFetch(input, init)
+        const encoder = new TextEncoder()
+        return new Response(
+          new ReadableStream({
+            start(controller) {
+              controller.enqueue(encoder.encode(frame))
+            },
+          }),
+          { status: 200, headers: { 'content-type': 'text/event-stream' } },
+        )
+      }
+    }, firstFrame)
+    if (existingChat) {
+      const transcript = page.locator(`[data-ui="message-list"][data-chat-id="${existingChat}"]`)
+      await page.evaluate((id) => {
+        location.hash = `#/chat/${id}`
+      }, existingChat)
+      await expect(transcript).toBeVisible()
+      await page.evaluate(() => {
+        location.hash = '#/'
+      })
+      await expect(transcript).toHaveCount(0)
+      await page.evaluate((id) => {
+        location.hash = `#/chat/${id}`
+      }, existingChat)
+      await expect(transcript).toBeVisible()
+    } else {
+      await createChatAndOpen(page)
     }
-  }, firstFrame)
-  await createChatAndOpen(page)
-  await sendMessage(page, 'slow please')
-  const assistantMessage = page.locator('[data-ui="message"][data-role="assistant"]').first()
-  await expect(assistantMessage.locator('[data-ui="message-body"]')).toContainText('before-abort')
-  const abort = page.locator('[data-ui="abort"]')
-  await expect(abort).toBeVisible()
-  await abort.click()
-  const abortBanner = assistantMessage.locator('[data-ui="message-error"][data-role="abort"]')
-  await expect(abortBanner).toBeVisible()
-  const chatId = await firstChatId(page)
-  const rows = await readMessages(page, chatId)
-  const assistant = rows.find((r) => r.role === 'assistant') as {
-    generation: { abortReason?: string; finishedAt?: number }
-  }
-  expect(assistant.generation.abortReason).toBe('user')
-  expect(typeof assistant.generation.finishedAt).toBe('number')
-})
+    await sendMessage(page, 'slow please')
+    const assistantMessage = page.locator('[data-ui="message"][data-role="assistant"]').last()
+    await expect(assistantMessage.locator('[data-ui="message-body"]')).toContainText('before-abort')
+    const abort = page.locator('[data-ui="abort"]')
+    await expect(abort).toBeVisible()
+    if (gesture === 'keyboard Stop after reopening') await page.keyboard.press('ControlOrMeta+.')
+    else await abort.click()
+    const abortBanner = assistantMessage.locator('[data-ui="message-error"][data-role="abort"]')
+    await expect(abortBanner).toBeVisible()
+    const chatId = existingChat ?? (await firstChatId(page))
+    const assistantId = await assistantMessage.getAttribute('data-message-id')
+    const rows = await readMessages(page, chatId)
+    const assistant = rows.find((row) => row.id === assistantId) as {
+      generation: { abortReason?: string; finishedAt?: number }
+    }
+    expect(assistant.generation.abortReason).toBe('user')
+    expect(typeof assistant.generation.finishedAt).toBe('number')
+  })
+}
 
 test('clicking abort before response text preserves partial reasoning through terminalization and reload', async ({
   page,

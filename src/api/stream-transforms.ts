@@ -346,10 +346,11 @@ function* splitChoiceDelta(
         ownerTextLength: annotationState.text.length,
       }
     }
+    const reasoningValue =
+      delta.reasoning ??
+      (reasoning.producerBridge === 'nanogpt' ? delta.reasoning_content : undefined)
     const reasoningText =
-      typeof delta.reasoning === 'string' && delta.reasoning.length > 0
-        ? delta.reasoning
-        : undefined
+      typeof reasoningValue === 'string' && reasoningValue.length > 0 ? reasoningValue : undefined
     const reasoningDetails = Array.isArray(delta.reasoning_details)
       ? delta.reasoning_details
       : undefined
@@ -510,10 +511,11 @@ function* splitBufferedResult(
   const state = chatChoiceStreamState(choiceStates, choiceIndex, opts)
   const messageText = typeof choice?.message?.content === 'string' ? choice.message.content : ''
   state.annotationState.text = messageText
+  const reasoningValue =
+    choice?.message?.reasoning ??
+    (opts.reasoning.producerBridge === 'nanogpt' ? choice?.message?.reasoning_content : undefined)
   const reasoningText =
-    typeof choice?.message?.reasoning === 'string' && choice.message.reasoning.length > 0
-      ? choice.message.reasoning
-      : undefined
+    typeof reasoningValue === 'string' && reasoningValue.length > 0 ? reasoningValue : undefined
   const reasoningDetails = Array.isArray(choice?.message?.reasoning_details)
     ? choice.message.reasoning_details
     : undefined
@@ -1747,7 +1749,12 @@ export async function* splitAnthropicStream(
           dirty = true
         }
         if (dirty) yield meta
-        if (e.message?.usage) yield { lane: 'usage', usage: remapAnthropicUsage(e.message.usage) }
+        if (e.message?.usage) {
+          yield {
+            lane: 'usage',
+            usage: remapAnthropicUsage(e.message.usage, reasoning.producerBridge === 'nanogpt'),
+          }
+        }
         break
       }
 
@@ -1779,7 +1786,12 @@ export async function* splitAnthropicStream(
 
       case 'message_delta': {
         const e = ev as Extract<AnthropicEventWire, { type: 'message_delta' }>
-        if (e.usage) yield { lane: 'usage', usage: remapAnthropicUsage(e.usage) }
+        if (e.usage) {
+          yield {
+            lane: 'usage',
+            usage: remapAnthropicUsage(e.usage, reasoning.producerBridge === 'nanogpt'),
+          }
+        }
         if (typeof e.delta?.stop_reason === 'string') {
           finishReason = mapAnthropicFinishReason(e.delta.stop_reason)
           yield { lane: 'finish', finishReason }
@@ -2100,7 +2112,12 @@ function* splitBufferedAnthropicResult(
     yield* emitAnthropicBlockStart(state, reasoning)
     yield* emitAnthropicBlockDone(state, reasoning, providerOutputDialect)
   }
-  if (result.usage) yield { lane: 'usage', usage: remapAnthropicUsage(result.usage) }
+  if (result.usage) {
+    yield {
+      lane: 'usage',
+      usage: remapAnthropicUsage(result.usage, reasoning.producerBridge === 'nanogpt'),
+    }
+  }
   if (result.stop_reason) {
     yield { lane: 'finish', finishReason: mapAnthropicFinishReason(result.stop_reason) }
   }
@@ -2139,7 +2156,7 @@ function anthropicBlockId(state: AnthropicBlockState): string {
   return typeof id === 'string' ? id : `anthropic-${state.block.type}-${state.index}`
 }
 
-function remapAnthropicUsage(u: AnthropicUsageWire): ChatCompletionUsageWire {
+function remapAnthropicUsage(u: AnthropicUsageWire, nanoGpt: boolean): ChatCompletionUsageWire {
   const out: ChatCompletionUsageWire = {}
   if (typeof u.input_tokens === 'number') out.prompt_tokens = u.input_tokens
   if (typeof u.output_tokens === 'number') out.completion_tokens = u.output_tokens
@@ -2153,7 +2170,9 @@ function remapAnthropicUsage(u: AnthropicUsageWire): ChatCompletionUsageWire {
     out.prompt_tokens_details = {
       cached_tokens:
         (typeof u.cache_read_input_tokens === 'number' ? u.cache_read_input_tokens : 0) +
-        (typeof u.cache_creation_input_tokens === 'number' ? u.cache_creation_input_tokens : 0),
+        (!nanoGpt && typeof u.cache_creation_input_tokens === 'number'
+          ? u.cache_creation_input_tokens
+          : 0),
     }
   }
   if (u.server_tool_use) out.server_tool_use = { ...u.server_tool_use }

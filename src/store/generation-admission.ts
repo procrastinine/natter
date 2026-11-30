@@ -3,10 +3,9 @@ import { normalizeEndpointsResponse } from '../api/providers'
 import { type CorsProxyConfig, isCorsProxyDisabled } from '../core/cors-proxy'
 import { isFreeModel } from '../core/model-predicates'
 import type { Chat, ConnectionProfile } from '../core/types'
-import type { CachedEndpointsRow, CachedPrivacyPolicyRow } from './db-rows'
+import type { CachedPrivacyPolicyRow } from './db-rows'
 import {
   EMPTY_PRIVACY_POLICY_RETRY_MS,
-  ENDPOINTS_TTL_MS,
   isFresh,
   PRIVACY_POLICY_TTL_MS,
 } from './discovery-cache-policy'
@@ -27,7 +26,7 @@ export function generationAdmissionDecision(input: {
   if (profile.kind !== 'openrouter' || !modelId || isFreeModel(modelId)) return 'eligible'
   const endpointsRow = discovery.endpoints
   const now = input.now ?? Date.now()
-  if (!endpointsRow || !isFresh(endpointsRow.fetchedAt, ENDPOINTS_TTL_MS, now)) return 'unknown'
+  if (!endpointsRow) return 'unknown'
   const descriptor = normalizeEndpointsResponse(endpointsRow.payload)
   const endpoints = descriptor?.endpoints ?? []
   const needsScrape =
@@ -55,11 +54,4 @@ export function capturedPrivacyRowIsFresh(
       ? PRIVACY_POLICY_TTL_MS
       : EMPTY_PRIVACY_POLICY_RETRY_MS
   return isFresh(row.fetchedAt, ttl, now)
-}
-
-export function capturedEndpointsRowIsFresh(
-  row: CachedEndpointsRow | null,
-  now: number = Date.now(),
-): row is CachedEndpointsRow {
-  return row !== null && isFresh(row.fetchedAt, ENDPOINTS_TTL_MS, now)
 }

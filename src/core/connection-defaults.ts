@@ -1,5 +1,9 @@
 import type { ConnectionKind } from './types'
 
+export function isRouterKind(kind: ConnectionKind): boolean {
+  return kind === 'openrouter' || kind === 'nanogpt'
+}
+
 export function connectionKindDefaults(
   kind: ConnectionKind,
   _baseUrl: string,
@@ -14,6 +18,12 @@ export function connectionKindDefaults(
         supportsEndpointsApi: true,
         supportsGenerationApi: true,
         supportsPrivacyScrape: true,
+      }
+    case 'nanogpt':
+      return {
+        supportsEndpointsApi: true,
+        supportsGenerationApi: false,
+        supportsPrivacyScrape: false,
       }
     case 'openai-compatible':
     case 'anthropic':

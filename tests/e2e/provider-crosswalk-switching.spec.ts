@@ -1,10 +1,13 @@
 import { expect, type Page, test } from './fixtures'
 import {
+  buildSseBody,
   clearIndexedDb,
   createChatAndOpen,
   firstChatId,
+  holdIndexedDbStoreGate,
   readChatRow,
   seedFirstRun,
+  sendMessage,
 } from './helpers'
 
 test.beforeEach(async ({ page }) => {
@@ -17,7 +20,15 @@ test('provider refresh reconciles repeated routing identities across metrics and
 }) => {
   const modelId = 'z-ai/glm-5.2'
   const otherModelId = 'openai/gpt-5.4'
+  const posts: unknown[] = []
   let revision = 0
+  await page.route('**/chat/completions', async (route) => {
+    posts.push(route.request().postDataJSON())
+    await route.fulfill({
+      contentType: 'text/event-stream',
+      body: buildSseBody([{ content: 'OpenRouter reply' }, { finish: 'stop' }]),
+    })
+  })
   await page.context().route('https://openrouter.ai/api/v1/models*', async (route) => {
     if (new URL(route.request().url()).pathname !== '/api/v1/models') return route.fallback()
     await route.fulfill({ json: { data: [modelRow(modelId), modelRow(otherModelId)] } })
@@ -65,8 +76,31 @@ test('provider refresh reconciles repeated routing identities across metrics and
   await expect(rows).toHaveCount(3)
   const normal = rows.filter({ hasText: 'BaseTen (baseten/fp8)' })
   const fast = rows.filter({ hasText: 'BaseTen (baseten/fast)' })
-  await fast.getByRole('checkbox').uncheck()
-  await section.getByRole('radio', { name: 'Throughput', exact: true }).check()
+  const other = rows.filter({ hasText: 'Other Provider' }).getByRole('checkbox')
+  const composer = page.locator('[data-ui="composer-input"]')
+  await composer.fill('Test overlapping OpenRouter routing changes')
+  const releaseRouting = await holdIndexedDbStoreGate(page, ['chats'])
+  try {
+    await fast.getByRole('checkbox').click()
+    await other.click()
+    await other.click()
+    await section.getByRole('radio', { name: 'Throughput', exact: true }).click()
+    await composer.press('Enter')
+    await expect(page.getByRole('button', { name: 'Cancel preparing' })).toBeVisible()
+    await expect(other).toBeChecked()
+    await expect(fast.getByRole('checkbox')).not.toBeChecked()
+    await expect(section.getByRole('radio', { name: 'Throughput', exact: true })).toBeChecked()
+    await expect(page.getByText('Configuration update is already in progress.')).toHaveCount(0)
+    expect(posts).toHaveLength(0)
+  } finally {
+    await releaseRouting()
+  }
+  await expect(page.locator('[data-ui="message-body"]').last()).toContainText('OpenRouter reply')
+  expect(posts).toHaveLength(1)
+  expect(posts[0]).toMatchObject({
+    model: modelId,
+    provider: { sort: 'throughput', only: expect.arrayContaining(['baseten/fp8', 'other']) },
+  })
   await expect(rows.first()).toContainText('BaseTen (baseten/fast)')
   for (revision = 1; revision <= 2; revision += 1) {
     await section.getByRole('button', { name: 'Reload providers' }).click()
@@ -86,6 +120,298 @@ test('provider refresh reconciles repeated routing identities across metrics and
   await pickModel(page, modelId)
   await expect(rows).toHaveCount(3)
   await expect(fast.getByRole('checkbox')).not.toBeChecked()
+})
+
+test('NanoGPT uses its own provider choices and keeps the same model across routers', async ({
+  page,
+}) => {
+  const modelId = 'openai/gpt-5.4'
+  const fixedModel = 'test/nanogpt-fixed'
+  const autoModel = 'test/nanogpt-auto-only'
+  const posts: unknown[] = []
+  const noLoggingHeaders: (string | undefined)[] = []
+  const initialAutoSpeed = 27
+  const refreshedAutoSpeed = 61
+  let autoSpeed = initialAutoSpeed
+  let catalogQuery: string | null = null
+  let releaseCatalog = () => {}
+  const heldCatalog = new Promise<void>((resolve) => {
+    releaseCatalog = resolve
+  })
+  await page.context().route('https://api.nano-gpt.com/api/**', async (route) => {
+    if (route.request().method() === 'OPTIONS') {
+      await route.fulfill({
+        status: 204,
+        headers: {
+          'access-control-allow-origin': '*',
+          'access-control-allow-headers': 'authorization,content-type,x-require-no-logging',
+        },
+      })
+      return
+    }
+    const url = new URL(route.request().url())
+    if (url.pathname === '/api/v1/models') {
+      catalogQuery = url.searchParams.get('detailed')
+      await heldCatalog
+      await route.fulfill({
+        json: { data: [modelRow(modelId), modelRow(fixedModel), modelRow(autoModel)] },
+        headers: { 'access-control-allow-origin': '*' },
+      })
+      return
+    }
+    if (url.pathname === '/api/v1/chat/completions') {
+      posts.push(route.request().postDataJSON())
+      noLoggingHeaders.push(route.request().headers()['x-require-no-logging'])
+      const reply = posts.length === 1 ? 'NanoGPT reply' : 'Anonymized reply'
+      await route.fulfill({
+        contentType: 'text/event-stream',
+        headers: {
+          'access-control-allow-origin': '*',
+          'access-control-expose-headers': 'X-Request-ID',
+          'X-Request-ID': 'test-nanogpt-request',
+        },
+        body: `data: {"choices":[{"index":0,"delta":{"content":"${reply}"}}]}\n\ndata: {"choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":8,"completion_tokens":3,"total_tokens":11,"cost":0,"currency":"USD"}}\n\ndata: [DONE]\n\n`,
+      })
+      return
+    }
+    if (url.pathname === `/api/models/${encodeURIComponent(fixedModel)}/providers`) {
+      await route.fulfill({
+        json: {
+          canonicalId: fixedModel,
+          supportsProviderSelection: false,
+          autoPricing: { anonymized: { inputPer1kTokens: 0.001 } },
+          providerDetails: [
+            {
+              provider: 'fixed',
+              displayName: 'Fixed provider',
+              available: true,
+              privacy: { classification: 'no_training' },
+            },
+          ],
+        },
+        headers: { 'access-control-allow-origin': '*' },
+      })
+      return
+    }
+    if (url.pathname === `/api/models/${encodeURIComponent(autoModel)}/providers`) {
+      await route.fulfill({
+        json: {
+          canonicalId: autoModel,
+          supportsProviderSelection: true,
+          providers: [],
+          defaultPrice: {
+            inputPer1kTokens: 0.002,
+            outputPer1kTokens: 0.007,
+            cacheReadInputPer1kTokens: 0.0004,
+          },
+          autoTps: autoSpeed,
+          autoTtftMs: 720,
+        },
+        headers: { 'access-control-allow-origin': '*' },
+      })
+      return
+    }
+    const data = url.pathname.endsWith('/providers')
+      ? {
+          canonicalId: modelId,
+          supportsProviderSelection: true,
+          autoPricing: {
+            zdr: { inputPer1kTokens: 0.0006, outputPer1kTokens: 0.0011 },
+            anonymized: { inputPer1kTokens: 0.0005, outputPer1kTokens: 0.001 },
+          },
+          autoTps: 42,
+          providers: [
+            {
+              provider: 'one',
+              displayName: 'One',
+              available: true,
+              tps: 80,
+              pricing: { inputPer1kTokens: 0.001, outputPer1kTokens: 0.002 },
+              quantization: 'int4',
+              privacy: { classification: 'zdr' },
+            },
+            {
+              provider: 'two',
+              displayName: 'Two',
+              available: true,
+              tps: 100,
+              pricing: { inputPer1kTokens: 0.002, outputPer1kTokens: 0.003 },
+              quantization: 'bf16',
+              privacy: { classification: 'zdr' },
+            },
+            {
+              provider: 'other',
+              displayName: 'Other',
+              available: true,
+              privacy: { classification: 'no_training' },
+            },
+          ],
+        }
+      : { data: [] }
+    await route.fulfill({ json: data, headers: { 'access-control-allow-origin': '*' } })
+  })
+  await seedFirstRun(page, { model: modelId })
+  await createChatAndOpen(page)
+  await openSettingsPanel(page)
+  await page.locator('[data-role="settings-pane-close"]').click()
+  await openConnectionDetail(page)
+  await page.locator('[data-ui="connection-new"]').click()
+  await page.locator('[data-ui="connection-setup-kind"]').selectOption('nanogpt')
+  await expect(page.locator('[data-ui="connection-setup-base-url"]')).toHaveCount(0)
+  await page.locator('[data-ui="connection-setup-key"]').fill('test-nanogpt-key')
+  try {
+    await page.locator('[data-ui="connection-setup-submit"]').click()
+    await expect(page.locator('[data-ui="connection-setup-modal"]')).toHaveCount(0)
+    await expect.poll(() => catalogQuery).toBe('true')
+    await expect(page.locator('[data-ui="connection-name"]')).toContainText('NanoGPT')
+    await expectStoredModel(page, '')
+  } finally {
+    releaseCatalog()
+  }
+  await expect(page.locator('[data-ui="connection-name"]')).toContainText('NanoGPT')
+  await expectStoredModel(page, modelId)
+  await openSettingsPanel(page)
+  const picker = page.getByRole('region', { name: 'NanoGPT providers' })
+  const one = picker.getByRole('checkbox', { name: 'Use One', exact: true })
+  const two = picker.getByRole('checkbox', { name: 'Use Two', exact: true })
+  const names = picker.locator('[data-ui="provider-picker-name"]')
+  await expect(one).not.toBeChecked()
+  await expect(two).not.toBeChecked()
+  const autoZdr = picker.getByRole('radio', { name: 'Use Auto (ZDR)', exact: true })
+  const autoAnonymized = picker.getByRole('radio', {
+    name: 'Use Auto (Anonymized)',
+    exact: true,
+  })
+  await expect(autoZdr).toBeChecked()
+  await expect(autoZdr).toBeEnabled()
+  const routeLock = picker.getByRole('img', { name: 'Zero data retention required', exact: true })
+  const headerLock = page.getByRole('img', { name: 'NanoGPT requires zero retention' })
+  await expect(routeLock).toBeVisible()
+  const privateColor = await routeLock.evaluate((element) => getComputedStyle(element).color)
+  await expect(headerLock).toHaveCSS('color', privateColor)
+  await expect(headerLock).toHaveCSS('opacity', '1')
+  await expect(picker.getByRole('listitem').filter({ hasText: 'Auto (ZDR)' })).toContainText(
+    '$0.60/M in',
+  )
+  await expect(picker.getByRole('listitem').filter({ hasText: 'Auto (Anonymized)' })).toContainText(
+    'tok/s (Auto)',
+  )
+  await autoAnonymized.check()
+  const standardHeaderLock = page.getByRole('img', { name: 'NanoGPT standard routing' })
+  await expect(standardHeaderLock).not.toHaveCSS('color', privateColor)
+  await expect(picker.getByRole('checkbox', { name: 'Zero data retention' })).not.toBeChecked()
+  await autoZdr.check()
+  await expect(picker.getByRole('checkbox', { name: 'Zero data retention' })).toBeChecked()
+  await expect(picker.getByRole('checkbox', { name: 'Use Other' })).toBeDisabled()
+  await expect(picker.getByText('Web search', { exact: true })).toHaveCount(0)
+  await page.getByRole('tab', { name: 'Generation' }).click()
+  await page
+    .locator('[data-ui-section="hosted-tools"]')
+    .getByRole('checkbox', { name: 'Web search' })
+    .check()
+  await page.getByRole('tab', { name: 'Prompts' }).click()
+  await expect(page.locator('[data-control="prefill-capability-control"]')).toHaveCount(0)
+  await page.getByRole('tab', { name: 'Model' }).click()
+  const composer = page.locator('[data-ui="composer-input"]')
+  await composer.fill('Test NanoGPT routing')
+  const releaseRouting = await holdIndexedDbStoreGate(page, ['chats'])
+  try {
+    await two.click()
+    await one.click()
+    await Promise.all([
+      expect(one).toBeChecked(),
+      expect(two).toBeChecked(),
+      expect(autoAnonymized).not.toBeChecked(),
+      expect(autoZdr).not.toBeChecked(),
+      expect(names.nth(2)).toHaveText('One'),
+    ])
+    await picker.getByRole('radio', { name: 'Throughput' }).click()
+    await expect(names.nth(2)).toHaveText('Two')
+    await picker.getByRole('button', { name: 'Deselect low quant' }).click()
+    await expect(one).not.toBeChecked()
+    await autoZdr.click()
+    await Promise.all([expect(one).not.toBeChecked(), expect(two).not.toBeChecked()])
+    await picker.getByRole('button', { name: 'Select all', exact: true }).click()
+    await composer.press('Enter')
+    await expect(page.getByRole('button', { name: 'Cancel preparing' })).toBeVisible()
+    await expect(one).toBeChecked()
+    await expect(two).toBeChecked()
+    await expect(autoZdr).not.toBeChecked()
+    await expect(page.getByText('Configuration update is already in progress.')).toHaveCount(0)
+    expect(posts).toHaveLength(0)
+  } finally {
+    await releaseRouting()
+  }
+  await expect(page.locator('[data-ui="message-body"]').last()).toContainText('NanoGPT reply')
+  expect(posts).toHaveLength(1)
+  expect(posts[0]).toMatchObject({
+    model: modelId,
+    provider: { only: ['two', 'one'], order: ['two', 'one'], zdr: true },
+    stream_options: { include_usage: true },
+    web_search: { enabled: true },
+  })
+  expect(posts[0]).not.toHaveProperty('provider.sort')
+  expect(noLoggingHeaders[0]).toBe('true')
+  await switchConnectionThroughGui(page, 'OpenRouter')
+  await expectStoredModel(page, modelId)
+  await expect(
+    page.locator('[data-ui="picker-row-id"]').filter({ hasText: fixedModel }),
+  ).toHaveCount(0)
+  await expect(page.locator('[data-ui="connection-profile-select"]')).not.toContainText(
+    'Earlier connections',
+  )
+  const newChat = page.locator('[data-role="new-chat"]')
+  const { profileId } = await readLatestChatSettings(page)
+  const newChatHref = `#/new?connection=${encodeURIComponent(profileId)}`
+  await expect(newChat).toHaveAttribute('href', newChatHref)
+  const sourceUrl = page.url()
+  const tab = await page.context().newPage()
+  try {
+    await tab.goto(new URL(newChatHref, sourceUrl).href, { waitUntil: 'domcontentloaded' })
+    await tab.bringToFront()
+    await openConnectionDetail(tab)
+    await expect(tab.locator('[data-ui="connection-name"]')).toContainText('OpenRouter')
+    expect(page.url()).toBe(sourceUrl)
+  } finally {
+    await tab.close()
+    await page.bringToFront()
+  }
+  await switchConnectionThroughGui(page, 'NanoGPT')
+  await expect(headerLock).toBeVisible()
+  await expect(picker.getByRole('checkbox', { name: 'Use Two' })).toBeChecked()
+  await page.locator('[data-ui="picker-row-pick"]').filter({ hasText: fixedModel }).click()
+  await expect(picker.getByRole('checkbox', { name: 'Use Fixed provider' })).toBeDisabled()
+  await expect(autoAnonymized).toBeChecked()
+  await expect(standardHeaderLock).toBeVisible()
+  await composer.fill('Test automatic anonymized routing')
+  await composer.press('Enter')
+  await expect(page.locator('[data-ui="message-body"]').last()).toContainText('Anonymized reply')
+  expect(posts[1]).toHaveProperty('model', fixedModel)
+  expect(posts[1]).not.toHaveProperty('provider.zdr')
+  expect(noLoggingHeaders[1]).toBeUndefined()
+  await page.locator('[data-ui="picker-row-pick"]').filter({ hasText: autoModel }).click()
+  const auto = picker.getByRole('radio', { name: 'Use Auto', exact: true })
+  await Promise.all([
+    expect(picker.locator('[data-ui="provider-picker-name"]')).toHaveText(['Auto']),
+    expect(auto).toBeChecked(),
+    expect(auto).toBeEnabled(),
+    expect(routeLock).toBeVisible(),
+    expect(headerLock).toHaveCSS('color', privateColor),
+    expect(picker).toContainText('$2.00/M in'),
+    expect(picker).toContainText('$7.00/M out'),
+    expect(picker).toContainText('$0.40/M cache'),
+    expect(picker).toContainText(`${initialAutoSpeed} tok/s`),
+    expect(picker).toContainText('720 ms TTFT'),
+  ])
+  autoSpeed = refreshedAutoSpeed
+  await picker.getByRole('button', { name: 'Reload providers' }).click()
+  await expect(picker).toContainText(`${refreshedAutoSpeed} tok/s`)
+  await expect(picker).not.toContainText(`${initialAutoSpeed} tok/s`)
+  await expect(picker.getByRole('button', { name: 'Deselect all' })).toHaveCount(0)
+  await page.locator('[data-ui="picker-row-pick"]').filter({ hasText: modelId }).click()
+  await expect(autoZdr).toBeChecked()
+  await expect(one).not.toBeChecked()
+  await expect(two).not.toBeChecked()
 })
 
 test('UI crosswalks Claude between OpenRouter and Anthropic in both directions', async ({
@@ -248,6 +574,79 @@ test('OpenRouter model switches show target-local privacy through pending and fa
     await privacyGate.fail()
     if (recorderStarted) await stopModelSwitchRecorder(page).catch(() => undefined)
   }
+})
+
+test('OpenRouter Send skips routine endpoint refresh and keeps the per-model privacy deadline', async ({
+  page,
+}) => {
+  const modelId = 'anthropic/claude-opus-4.6'
+  const posts: unknown[] = []
+  await mockOpenRouterRouting(page, '')
+  await page.route('**/chat/completions', async (route) => {
+    posts.push(route.request().postDataJSON())
+    await route.fulfill({
+      contentType: 'text/event-stream',
+      body: buildSseBody([{ content: `Reply ${posts.length}` }, { finish: 'stop' }]),
+    })
+  })
+  await seedFirstRun(page, {
+    model: modelId,
+    disablePrivacyFilter: false,
+    corsProxyUrl: '/_or_scrape',
+  })
+  await openSettingsPanel(page)
+  await expect(page.locator('[data-ui="header-privacy-badge"] button')).toHaveAttribute(
+    'data-privacy-tier',
+    'green',
+  )
+  const initialTime = await page.evaluate(() => Date.now())
+  await page.clock.setFixedTime(initialTime + 10 * 60 * 1000)
+  let releaseEndpoints!: () => void
+  const endpointsHeld = new Promise<void>((resolve) => {
+    releaseEndpoints = resolve
+  })
+  const endpointPattern = 'https://openrouter.ai/api/v1/models/**/endpoints'
+  const pendingEndpoints = page.waitForRequest(endpointPattern)
+  await page.route(endpointPattern, async (route) => {
+    await endpointsHeld
+    await route.fallback()
+  })
+  const composer = page.locator('[data-ui="composer-input"]')
+  try {
+    await page.getByRole('button', { name: 'Reload providers' }).click()
+    await pendingEndpoints
+    await composer.fill('Send while endpoints refresh')
+    await composer.press('Enter')
+    await expect(page.locator('[data-ui="message-body"]').last()).toContainText('Reply 1')
+  } finally {
+    releaseEndpoints()
+  }
+  await expect(page.locator('[data-ui-section="provider-picker"]')).toHaveAttribute(
+    'aria-busy',
+    'false',
+  )
+  expect(posts[0]).toMatchObject({ model: modelId, provider: { data_collection: 'deny' } })
+
+  await page.clock.setFixedTime(initialTime + 25 * 60 * 60 * 1000)
+  let releasePrivacy!: () => void
+  const privacyHeld = new Promise<void>((resolve) => {
+    releasePrivacy = resolve
+  })
+  const privacyPattern = `**/_or_scrape/**/${modelId}/providers`
+  const pendingPrivacy = page.waitForRequest(privacyPattern)
+  await page.route(privacyPattern, async (route) => {
+    await privacyHeld
+    await route.fallback()
+  })
+  try {
+    await sendMessage(page, 'Refresh expired privacy for this model', 'enter')
+    await pendingPrivacy
+    expect(posts).toHaveLength(1)
+  } finally {
+    releasePrivacy()
+  }
+  await expect(page.locator('[data-ui="message-body"]').last()).toContainText('Reply 2')
+  expect(posts[1]).toMatchObject({ model: modelId, provider: { data_collection: 'deny' } })
 })
 
 test('a failed OpenRouter reload retains stale rows, stays settled across remount, and retries manually', async ({
@@ -768,7 +1167,7 @@ async function expectNoRecordedUnavailableWarnings(page: Page): Promise<void> {
 
 async function addConnectionThroughGui(
   page: Page,
-  kind: 'anthropic' | 'google' | 'openai-compatible',
+  kind: 'anthropic' | 'google' | 'openai-compatible' | 'nanogpt',
   opts: { key: string; expectedName: string },
 ): Promise<void> {
   await openConnectionDetail(page)

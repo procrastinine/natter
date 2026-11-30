@@ -851,7 +851,9 @@ function isGenerationApi(value: unknown): value is GenerationMeta['apiUsed'] {
     value === 'gemini-native' ||
     value === 'anthropic-messages' ||
     value === 'completion' ||
-    value === 'video-generation'
+    value === 'video-generation' ||
+    value === 'image-generation' ||
+    value === 'audio-generation'
   )
 }
 

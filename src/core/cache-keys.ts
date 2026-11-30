@@ -4,8 +4,10 @@ const OPENROUTER_CATALOG_QUERY: ModelsQuery = Object.freeze({
   outputModalities: Object.freeze(['text', 'image', 'audio', 'video']),
 })
 const DIRECT_CATALOG_QUERY: ModelsQuery = Object.freeze({})
+const NANOGPT_CATALOG_QUERY: ModelsQuery = Object.freeze({ detailed: true })
 
 export function modelCatalogQueryForConnectionKind(kind: ConnectionKind): ModelsQuery {
+  if (kind === 'nanogpt') return NANOGPT_CATALOG_QUERY
   return kind === 'openrouter' ? OPENROUTER_CATALOG_QUERY : DIRECT_CATALOG_QUERY
 }
 
@@ -15,6 +17,7 @@ export function modelCatalogQueryForConnectionKind(kind: ConnectionKind): Models
 // `{ outputModalities: [] }` share a key.
 export function modelsCacheKey(query: ModelsQuery): string {
   const normalized = {
+    ...(query.detailed ? { detailed: true } : {}),
     outputModalities: normalizeList(query.outputModalities),
     supportedParameters: normalizeList(query.supportedParameters),
   }

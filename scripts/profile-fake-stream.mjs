@@ -3,6 +3,8 @@ import { installNativeWorkspaceStorageFixture } from './native-workspace-storage
 import {
   assertLoopbackUrl,
   createProviderScenario,
+  FAKE_REASONING_SEED,
+  FAKE_TEXT_SEED,
   installProfileDurableReasoningObserver,
   monitorScenario,
   navigateToChat,
@@ -121,20 +123,8 @@ try {
   samples.push(await heap(preReleasePhase))
   const beforeRecycleState = await collectStoreState(first.chatId)
   const storeStates = [profiledStoreState(preReleasePhase, beforeRecycleState)]
-  const previousMessageList = await page.locator('[data-ui="message-list"]').elementHandle()
-  if (!previousMessageList) throw new Error('cannot recycle a transcript without a message list')
-  try {
-    await page.evaluate(() => {
-      location.hash = '#/'
-    })
-    await page.waitForFunction((previous) => !previous.isConnected, previousMessageList)
-    await navigateToChat(page, first.chatId, activeLeafId)
-    await page
-      .locator('[data-ui="main-pane"][data-active-surface-ready="true"]')
-      .waitFor({ state: 'visible' })
-  } finally {
-    await previousMessageList.dispose()
-  }
+  const expandedTranscriptBytes = await measureFixtureBodyStrings()
+  const firstDepartureBytes = await recycleTranscript(first.chatId, activeLeafId)
   const recycledPhase = { kind: 'recycled' }
   samples.push(await heap(recycledPhase))
   storeStates.push(profiledStoreState(recycledPhase, await collectStoreState(first.chatId)))
@@ -152,6 +142,8 @@ try {
     storeStates.push(profiledStoreState(transcriptPhase, await collectStoreState(first.chatId)))
   }
 
+  const lastDepartureBytes = await recycleTranscript(first.chatId, activeLeafId)
+
   for (let index = 0; index < options.reloadCount; index += 1) {
     await page.reload({ waitUntil: 'domcontentloaded' })
     await page.locator('[data-ui="message-list"]').waitFor({ state: 'visible' })
@@ -164,6 +156,16 @@ try {
   }
 
   const failures = []
+  if (expandedTranscriptBytes.reply === 0 || expandedTranscriptBytes.reasoning === 0) {
+    failures.push('Fixture reply and reasoning bodies must be visible to the heap recorder')
+  }
+  for (const [departure, bytes] of [firstDepartureBytes, lastDepartureBytes].entries()) {
+    if (bytes.reply > 0 || bytes.reasoning > 0) {
+      failures.push(
+        `Departure ${departure + 1} retains ${bytes.reply} reply and ${bytes.reasoning} reasoning bytes`,
+      )
+    }
+  }
   for (const result of [...turns, ...regenerations.map((entry) => entry.result ?? entry)]) {
     if (result.outcome !== 'done') failures.push(`${result.assistantMessageId}: ${result.outcome}`)
   }
@@ -182,6 +184,7 @@ try {
       recycleMethod: 'route-away-and-back-plus-transcript-tree-cycles',
     },
     residentHeapCaptureOrder: ['storage-evidence', 'forced-gc', 'heap-and-dom'],
+    fixtureBodyStrings: { expandedTranscriptBytes, firstDepartureBytes, lastDepartureBytes },
     first: {
       elapsedMs: first.elapsedMs,
       chatId: first.chatId,
@@ -202,6 +205,48 @@ try {
   await scenario?.dispose().catch(() => undefined)
   await provider?.stop()
   await preview?.stop()
+}
+
+async function recycleTranscript(chatId, leafId) {
+  await page.evaluate(() => {
+    location.hash = '#/'
+  })
+  await page.locator('[data-ui="message-list"]').waitFor({ state: 'detached' })
+  await page.locator('[data-ui="empty-state"]').waitFor({ state: 'visible' })
+  const bytes = await measureFixtureBodyStrings()
+  await navigateToChat(page, chatId, leafId)
+  await page
+    .locator('[data-ui="main-pane"][data-active-surface-ready="true"]')
+    .waitFor({ state: 'visible' })
+  return bytes
+}
+
+async function measureFixtureBodyStrings() {
+  await waitForProfileIdbIdle()
+  await client.send('HeapProfiler.collectGarbage')
+  const chunks = []
+  const onChunk = ({ chunk }) => chunks.push(chunk)
+  client.on('HeapProfiler.addHeapSnapshotChunk', onChunk)
+  try {
+    await client.send('HeapProfiler.takeHeapSnapshot', { exposeInternals: true })
+  } finally {
+    client.off('HeapProfiler.addHeapSnapshotChunk', onChunk)
+  }
+  const { snapshot, nodes, strings } = JSON.parse(chunks.join(''))
+  const { node_fields: fields, node_types: types } = snapshot.meta
+  const type = fields.indexOf('type')
+  const name = fields.indexOf('name')
+  const size = fields.indexOf('self_size')
+  const stringType = types[type].indexOf('string')
+  const bytes = { reply: 0, reasoning: 0 }
+  for (let offset = 0; offset < nodes.length; offset += fields.length) {
+    const selfSize = nodes[offset + size]
+    if (nodes[offset + type] !== stringType || selfSize < 8192) continue
+    const value = strings[nodes[offset + name]]
+    if (value.includes(FAKE_TEXT_SEED)) bytes.reply += selfSize
+    if (value.includes(FAKE_REASONING_SEED)) bytes.reasoning += selfSize
+  }
+  return bytes
 }
 
 function streamConfig(

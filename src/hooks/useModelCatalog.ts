@@ -7,6 +7,7 @@ import {
   useSyncExternalStore,
 } from 'react'
 import type { EffectiveCapability } from '../core/capabilities'
+import { isRouterKind } from '../core/connection-defaults'
 import type { CorsProxyConfig } from '../core/cors-proxy'
 import { isCorsProxyDisabled } from '../core/cors-proxy'
 import type { EffectiveEndpointRouting } from '../core/effective-endpoint-routing'
@@ -278,7 +279,7 @@ export function useModelCatalog(
     !freeModel
   const liveScrapeEnabled = !isCorsProxyDisabled(cacheSnapshot.proxy)
   const endpointsEnabled =
-    !!profile && !!modelId && profile.kind === 'openrouter' && profile.supportsEndpointsApi
+    !!profile && !!modelId && isRouterKind(profile.kind) && profile.supportsEndpointsApi
   const discovery =
     frameModelMatches?.value.discovery ??
     retainedFrameModel?.value.discovery ??
@@ -442,7 +443,10 @@ export function useModelCatalog(
     ],
   )
   const endpointsRequired =
-    profile?.kind === 'openrouter' && profile.supportsEndpointsApi === true && modelId !== null
+    !!profile &&
+    isRouterKind(profile.kind) &&
+    profile.supportsEndpointsApi === true &&
+    modelId !== null
   const capabilityPresentationReady =
     selectionReadyForTarget &&
     (profile === undefined ||

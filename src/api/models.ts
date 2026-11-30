@@ -19,11 +19,15 @@ interface DiscoveryContext {
 
 function modelsUrl(profile: ConnectionHttpProfile, query: ModelsQueryString): string {
   const base = normalizedBaseUrl(profile)
+  if (profile.kind === 'nanogpt') return `${base}/models?detailed=true`
   const search = stringifyQuery(query)
   return search ? `${base}/models?${search}` : `${base}/models`
 }
 
 function endpointsUrl(profile: ConnectionHttpProfile, modelId: string): string {
+  if (profile.kind === 'nanogpt') {
+    return new URL(`/api/models/${encodeURIComponent(modelId)}/providers`, profile.baseUrl).href
+  }
   const base = normalizedBaseUrl(profile)
   return `${base}/models/${modelId}/endpoints`
 }
@@ -81,7 +85,45 @@ export async function fetchModels(
   query: ModelsQueryString = {},
   opts: { signal?: AbortSignal; timeoutMs?: number } = {},
 ): Promise<unknown> {
-  return fetchJson(modelsUrl(ctx.profile, query), ctx, opts)
+  const catalog = await fetchJson(modelsUrl(ctx.profile, query), ctx, opts)
+  if (ctx.profile.kind !== 'nanogpt') return catalog
+  const base = normalizedBaseUrl(ctx.profile)
+  const media = await Promise.allSettled(
+    ['/images/models', '/audio-models', '/video-models'].map((path) =>
+      fetchJson(base + path, ctx, opts),
+    ),
+  )
+  opts.signal?.throwIfAborted()
+  const data = readCatalogRows(catalog)
+  if (!data) return catalog
+  return {
+    data: [
+      ...data,
+      ...media.flatMap((result) => {
+        if (result.status !== 'fulfilled') return []
+        return readCatalogRows(result.value)?.filter(hasNanoGptMediaCapability) ?? []
+      }),
+    ],
+  }
+}
+
+function readCatalogRows(value: unknown): readonly unknown[] | null {
+  if (!value || typeof value !== 'object' || !('data' in value) || !Array.isArray(value.data)) {
+    return null
+  }
+  const rows: unknown[] = value.data
+  return rows
+}
+
+function hasNanoGptMediaCapability(row: unknown): boolean {
+  if (!row || typeof row !== 'object' || !('capabilities' in row)) return false
+  const capabilities = row.capabilities
+  if (!capabilities || typeof capabilities !== 'object') return false
+  return (
+    ('image_generation' in capabilities && capabilities.image_generation === true) ||
+    ('text_to_speech' in capabilities && capabilities.text_to_speech === true) ||
+    ('text_to_video' in capabilities && capabilities.text_to_video === true)
+  )
 }
 
 export async function fetchEndpoints(
@@ -90,4 +132,11 @@ export async function fetchEndpoints(
   opts: { signal?: AbortSignal; timeoutMs?: number } = {},
 ): Promise<unknown> {
   return fetchJson(endpointsUrl(ctx.profile, modelId), ctx, opts)
+}
+
+export async function fetchNanoGptCurrentKey(
+  ctx: DiscoveryContext,
+  opts: { signal?: AbortSignal; timeoutMs?: number } = {},
+): Promise<void> {
+  await fetchJson(`${normalizedBaseUrl(ctx.profile)}/api-keys/current`, ctx, opts)
 }

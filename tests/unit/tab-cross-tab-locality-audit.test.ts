@@ -171,7 +171,7 @@ describe('tab and cross-tab locality audit', () => {
       unconstructedOrUnadmittedSites: 4,
       ownerClassifiedSites: expectedConstructorCount(),
       ownerSiteGaps: 0,
-      rootAdmissionSites: 115,
+      rootAdmissionSites: 116,
       unadmittedRoots: 0,
       childReservationSites: 3,
       unreservedChildren: 4,

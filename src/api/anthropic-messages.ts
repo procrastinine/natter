@@ -39,6 +39,16 @@ function betaHeaderForRequest(req: AnthropicMessagesRequestWire): string | undef
   return betas.size > 0 ? [...betas].join(',') : undefined
 }
 
+function nanoGptCacheBeta(req: AnthropicMessagesRequestWire): string | undefined {
+  const marker = req.messages
+    .flatMap((message) => (Array.isArray(message.content) ? message.content : []))
+    .find((block) => block.cache_control)?.cache_control as { ttl?: string } | undefined
+  if (!marker) return undefined
+  return marker.ttl === '1h'
+    ? 'prompt-caching-2024-07-31,extended-cache-ttl-2025-04-11'
+    : 'prompt-caching-2024-07-31'
+}
+
 function dispatch(
   ctx: AnthropicContext,
   req: AnthropicMessagesRequestWire,
@@ -46,15 +56,16 @@ function dispatch(
   opts: CallOpts,
 ): Promise<ProviderDispatchResult> {
   const request: AnthropicMessagesRequestWire = { ...req, stream }
-  const betaHeader = betaHeaderForRequest(req)
+  const nanoGpt = ctx.profile.kind === 'nanogpt'
+  const betaHeader = nanoGpt ? nanoGptCacheBeta(req) : betaHeaderForRequest(req)
   return dispatchProviderJsonRequest({
     adapter: 'anthropic-messages',
     context: ctx,
     url: anthropicUrl(ctx.profile),
     request,
     opts,
-    authHeaderName: 'x-api-key',
-    authScheme: 'anthropic-native',
+    authHeaderName: nanoGpt ? 'Authorization' : 'x-api-key',
+    authScheme: nanoGpt ? 'bearer' : 'anthropic-native',
     fixedHeaders: {
       'anthropic-version': '2023-06-01',
       ...(betaHeader ? { 'anthropic-beta': betaHeader } : {}),

@@ -1,7 +1,7 @@
 packages:
   - .
 
-minimumReleaseAge: 1440
+minimumReleaseAge: 4320
 minimumReleaseAgeStrict: true
 minimumReleaseAgeIgnoreMissingTime: false
 trustPolicy: no-downgrade
@@ -9,9 +9,13 @@ trustLockfile: false
 blockExoticSubdeps: true
 strictDepBuilds: true
 overrides:
+  # 9.2.x rebuilds paragraph text into large retained string ropes.
+  rehype-raw>hast-util-raw: 9.1.0
   mermaid>marked: 17.0.6
   cytoscape-cose-bilkent>cose-base: 2.2.0
 update:
   ignoreDeps:
     - '@typescript/native'
     - typescript
+patchedDependencies:
+  streamdown@2.8.1: patches/streamdown@2.8.1.patch

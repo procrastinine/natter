@@ -163,7 +163,7 @@ describe('test evidence architecture audit', () => {
     expect(report.problems).toContain(
       'declared-domains: stale test path: tests/e2e/removed.spec.ts',
     )
-    expect(report.problems).toContain('files:tests/e2e/abort.spec.ts:21: focused test is forbidden')
+    expect(report.problems).toContain(`files:${file.path}:${first.line}: focused test is forbidden`)
   })
 
   it('rejects an unclassified dev-only application gate', () => {

@@ -1,8 +1,13 @@
-import { deterministicStructuralModelId, deterministicStructuralModelIdentity } from './model-ids'
+import {
+  deterministicStructuralModelId,
+  deterministicStructuralModelIdentity,
+  reviewedModelIdsForSwitch,
+} from './model-ids'
 import type { ConnectionKind } from './types'
 
 interface ModelCandidate {
   id: string
+  nanogpt?: { aliases: string[]; available: boolean }
 }
 
 function hasOpenRouterVariantSuffix(modelId: string): boolean {
@@ -57,7 +62,11 @@ export function resolveModelIdFromCatalog(
   sourceModelId: string,
   kind: ConnectionKind,
   candidates: readonly ModelCandidate[],
+  nanoGptSourceKind?: ConnectionKind,
 ): string {
+  if (nanoGptSourceKind) {
+    return pickNanoGptEquivalentModelId(sourceModelId, nanoGptSourceKind, kind, candidates) ?? ''
+  }
   return (
     forceEquivalentModelIdForConnection(sourceModelId, kind, candidates) ??
     (candidates.length === 1 ? candidates[0]?.id : '') ??
@@ -78,6 +87,7 @@ export function modelLooksForeignForProfile(kind: ConnectionKind, modelId: strin
     case 'google':
       return provider !== 'google'
     case 'custom':
+    case 'nanogpt':
     case 'llama-server':
       return false
   }
@@ -92,6 +102,7 @@ function providerForConnectionKind(kind: ConnectionKind): string | null {
     case 'google':
       return 'google'
     case 'openrouter':
+    case 'nanogpt':
     case 'custom':
     case 'llama-server':
       return null
@@ -103,4 +114,32 @@ function normalizeForcedModelIdForConnection(modelId: string, kind: ConnectionKi
   if (/^(?:models|publishers)\//u.test(modelId)) return modelId
   const identity = deterministicStructuralModelIdentity(modelId, 'google')
   return `models/${identity.slug}`
+}
+
+export function pickNanoGptEquivalentModelId(
+  sourceId: string,
+  sourceKind: ConnectionKind,
+  targetKind: ConnectionKind,
+  candidates: readonly ModelCandidate[],
+): string | null {
+  if (!sourceId || /^(private\/|tee\/|presets\/|auto-model$)|:/iu.test(sourceId)) return null
+  const available = candidates.filter((candidate) => candidate.nanogpt?.available !== false)
+  const exact = available.find((candidate) => candidate.id === sourceId)
+  if (exact && (sourceId.includes('/') || sourceKind === targetKind)) return exact.id
+  const names = reviewedModelIdsForSwitch(sourceId, sourceKind, targetKind)
+  const supportedIds = new Set(names)
+  if (sourceKind === 'openai-compatible' && targetKind === 'nanogpt')
+    supportedIds.add(`openai/${sourceId}`)
+  if (
+    sourceKind === 'nanogpt' &&
+    targetKind === 'openai-compatible' &&
+    sourceId.startsWith('openai/')
+  ) {
+    supportedIds.add(sourceId.slice('openai/'.length))
+  }
+  const matches = available.filter((candidate) => {
+    const id = targetKind === 'google' ? candidate.id.replace(/^models\//u, '') : candidate.id
+    return supportedIds.has(id) || candidate.nanogpt?.aliases.includes(sourceId)
+  })
+  return matches.length === 1 ? (matches[0]?.id ?? null) : null
 }

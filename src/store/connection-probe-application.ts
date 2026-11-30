@@ -1,5 +1,5 @@
 import { runAssistantRequestOnce } from '../api/assistant-stream'
-import { fetchModels } from '../api/models'
+import { fetchModels, fetchNanoGptCurrentKey } from '../api/models'
 import { probeLlamaServer } from '../api/probe'
 import { normalizeModelsResponse } from '../api/providers'
 import { cloneDefaultChatSettings } from '../core/defaults'
@@ -20,6 +20,7 @@ import { prepareAssistantRequestPlan } from './request-planning'
 
 const PROBE_MODEL_CANDIDATES: Record<ConnectionKind, readonly string[]> = {
   openrouter: OPENROUTER_PROBE_MODEL_IDS,
+  nanogpt: [],
   'openai-compatible': ['gpt-5.6-luna'],
   anthropic: ['claude-haiku-4-5'],
   google: ['gemini-3.1-flash-lite-preview'],
@@ -58,6 +59,13 @@ export async function runConfigurationConnectionProbe(
   const started = performance.now()
   try {
     const profile = buildProbeProfile(input.kind, input.name, input.baseUrl)
+    if (input.kind === 'nanogpt') {
+      await fetchNanoGptCurrentKey({ profile, apiKey: apiKey ?? '' })
+      return {
+        kind: 'ok',
+        message: 'NanoGPT accepted the API key.',
+      }
+    }
     let modelIds: string[] = []
     let modelsPayload: unknown
     try {
@@ -125,7 +133,12 @@ export async function loadConfigurationConnectionModelCatalog(
     {},
     { timeoutMs: options.timeoutMs ?? 15_000 },
   )
-  return { models: normalizeModelsResponse(payload), payload }
+  return {
+    models: normalizeModelsResponse(payload, input.kind).filter(
+      (model) => model.nanogpt?.available !== false,
+    ),
+    payload,
+  }
 }
 
 function buildProbeProfile(kind: ConnectionKind, name: string, baseUrl: string): ConnectionProfile {

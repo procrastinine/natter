@@ -1659,6 +1659,7 @@ export type ConfigurationActiveModelRead =
 export interface ConfigurationProfileSwitchPlan {
   chat: Pick<Chat, 'settings' | 'configurationVersion' | 'modelResolution'>
   profile: Pick<ConnectionProfile, 'kind' | 'baseUrl'>
+  nanoGptSourceKind?: ConnectionProfile['kind']
   target: ConnectionDiscoveryRevision
   requestKeyId: KeyId | null
   cachedModels?: CachedModelsRow
@@ -1671,6 +1672,7 @@ export interface ConfigurationPendingModelResolution {
   readonly intentId: string
   readonly target: ConfigurationRequestRevision
   readonly sourceModelId: string
+  readonly nanoGptSourceKind?: ConnectionProfile['kind']
   readonly expectedConfigurationVersion: number
 }
 

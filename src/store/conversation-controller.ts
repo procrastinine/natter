@@ -1299,6 +1299,7 @@ class TabConversationController implements ConversationController {
     this.activeChatId = route.chatId
     if (changedChat) {
       this.cancelAllReads()
+      this.promptPathFrameCache = null
       this.active = newActiveProjection(route.chatId)
     }
     const active = this.active as ActiveProjection
@@ -1384,6 +1385,7 @@ class TabConversationController implements ConversationController {
     this.compactSession(chatId)
     this.activeChatId = null
     this.active = null
+    this.promptPathFrameCache = null
     this.paintedFrame = null
     this.persistSession(chatId)
     this.publish()
@@ -2068,6 +2070,7 @@ class TabConversationController implements ConversationController {
     this.cancelAllReads()
     this.activeChatId = null
     this.active = null
+    this.promptPathFrameCache = null
     return true
   }
 
@@ -2107,6 +2110,7 @@ class TabConversationController implements ConversationController {
     this.clearPendingRouteHandoffs()
     this.activeChatId = null
     this.active = null
+    this.promptPathFrameCache = null
     this.paintedFrame = retainedPaintedFrame
     this.lastRouteArrivalId = null
     this.lastProjectedRouteKey = null
@@ -2554,8 +2558,7 @@ class TabConversationController implements ConversationController {
       topologyLoaded: active.topology.kind === 'exact',
       topologyFailed: active.failure?.kind === 'topology',
       headers: this.publishedHeaderFacts(active),
-      captureMaterial: (headers) =>
-        this.acquirePromptMaterial(workspaceFence, active.chatId, headers),
+      captureMaterial: this.acquirePromptMaterial.bind(this, workspaceFence, active.chatId),
     })
   }
 

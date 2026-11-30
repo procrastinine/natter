@@ -43,7 +43,7 @@ export async function createConnectionProbePlanningResources(
       Promise.resolve(
         input.modelsPayload === undefined
           ? undefined
-          : normalizeModelsResponse(input.modelsPayload),
+          : normalizeModelsResponse(input.modelsPayload, input.profile.kind),
       ),
     resolveEndpoints: async (modelId, options = {}) => {
       if (options.refresh === false) return null

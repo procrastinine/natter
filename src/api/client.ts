@@ -361,7 +361,7 @@ export async function readErrorResponseJson(response: Response): Promise<unknown
   }
 }
 
-function cancelUnusedResponseBody(response: Response): void {
+export function cancelUnusedResponseBody(response: Response): void {
   try {
     void response.body?.cancel().catch(() => {})
   } catch {
@@ -397,6 +397,7 @@ interface KeyFallbackRequest {
 interface KeyFallbackOptions<Candidate> {
   signal?: AbortSignal
   timeoutMs?: number
+  shouldRotateKey?: (response: Response) => boolean
   onAttemptResponse?: (result: KeyFallbackResult<Candidate>) => void
 }
 
@@ -464,7 +465,8 @@ export async function fetchWithKeyFallback<Candidate>(
     const res = await fetchWithTimeout(url, init, opts)
     const result = { response: res, candidate, candidateIndex: i }
     opts.onAttemptResponse?.(result)
-    if (res.ok || res.bodyUsed || !isKeyFallbackTrigger(res)) return result
+    if (res.ok || res.bodyUsed || !(opts.shouldRotateKey ?? isKeyFallbackTrigger)(res))
+      return result
     if (i === candidates.length - 1) return result
     // Non-last rotate trigger: cancel the body to free the socket before
     // the next attempt. A response returned to the caller stays unread.
@@ -553,7 +555,13 @@ export function dispatchProviderJsonRequest<Request>(input: {
   readonly authScheme?: 'bearer' | 'gemini-native' | 'anthropic-native'
   readonly fixedHeaders?: Readonly<Record<string, string>>
 }): Promise<ProviderDispatchResult> {
-  const overrideHeaders = mergeRequestHeaders(input.fixedHeaders, input.opts.overrideHeaders)
+  const requiresNoLogging =
+    input.context.profile.kind === 'nanogpt' &&
+    (input.request as { provider?: { zdr?: boolean } } | null)?.provider?.zdr === true
+  const overrideHeaders = mergeRequestHeaders(
+    mergeRequestHeaders(input.fixedHeaders, input.opts.overrideHeaders),
+    requiresNoLogging ? { 'X-Require-No-Logging': 'true' } : undefined,
+  )
   return dispatchJsonWithApiKeyFallback({
     adapter: input.adapter,
     ...(input.opts.diagnosticId ? { diagnosticId: input.opts.diagnosticId } : {}),
@@ -608,6 +616,9 @@ function dispatchJsonWithApiKeyFallback(input: {
   const fallbackOptions: KeyFallbackOptions<ApiKeyCandidate> = {
     ...(input.signal ? { signal: input.signal } : {}),
     ...(input.timeoutMs !== undefined ? { timeoutMs: input.timeoutMs } : {}),
+    ...(input.profile.kind === 'nanogpt'
+      ? { shouldRotateKey: (response) => response.status === 401 }
+      : {}),
   }
   if (debugRequest !== null) {
     fallbackOptions.onAttemptResponse = ({ response, candidateIndex }) => {

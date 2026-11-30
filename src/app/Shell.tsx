@@ -360,6 +360,20 @@ function useMediaQuery(query: string): boolean {
   return matches
 }
 
+function requestStop(capability: RequestableAttemptStopCapability): void {
+  const request = requestAttemptStop(capability)
+  void request.completed.catch((error: unknown) => {
+    const message = error instanceof Error ? error.message : 'Unknown error'
+    useToastStore.getState().push({ level: 'danger', text: `Stop failed: ${message}` })
+  })
+}
+
+function useTranscriptRevealAcknowledgement(revision: string | null): () => void {
+  return useCallback(() => {
+    if (revision !== null) conversationController.consumePresentationReveal(revision, 'transcript')
+  }, [revision])
+}
+
 export function Shell() {
   const workspaceRuntimeState = useSyncExternalStore(
     subscribeWorkspaceRuntimeState,
@@ -400,6 +414,13 @@ export function Shell() {
     configurationController.getSnapshot,
     configurationController.getSnapshot,
   )
+  const newChatProfileId = route.kind === 'new' ? route.profileId : undefined
+  const configurationWorkspace = configurationSession.frame.workspace
+  useLayoutEffect(() => {
+    if (newChatProfileId && configurationWorkspace) {
+      configurationController.rememberProfile(newChatProfileId, { useDefaultPreset: true })
+    }
+  }, [configurationWorkspace, newChatProfileId])
   const profileCount = configurationSession.frame.shell?.totalProfileCount
   const connectionAvailability = connectionAvailabilityFromProfileCount(profileCount)
   const connectionKnown = connectionAvailability !== 'unknown'
@@ -563,7 +584,6 @@ export function Shell() {
     transcriptPresentationOnly,
     activeTranscriptExists,
     activeRevealRequest,
-    acknowledgeActiveRevealRequest,
     urlPinnedTargetPending,
     transcriptLoadFailed,
     loadOlderMessageWindow,
@@ -660,8 +680,12 @@ export function Shell() {
     currentActiveConfigurationSelection(configurationSession.frame)?.value.profile ?? null
   const activeProfileForModelList =
     selectedCatalogProfile?.id === targetProfileId ? selectedCatalogProfile : undefined
+  const pendingModelResolution = activeConversation?.chat?.modelResolution
   const activeModelCatalog = useModelCatalog(configurationTarget, activeProfileForModelList, {
-    modelsDemanded: chatModelOpen,
+    modelsDemanded:
+      chatModelOpen ||
+      (pendingModelResolution?.nanoGptSourceKind !== undefined &&
+        pendingModelResolution.target.profileId === targetProfileId),
   })
   const activeEndpoints = activeModelCatalog.routing
   const activeCapabilityPresentation = activeEndpoints.capabilityPresentation
@@ -722,16 +746,6 @@ export function Shell() {
     : onNewChatSurface
       ? 'new'
       : null
-  const requestStop = useCallback(
-    (capability: RequestableAttemptStopCapability) => {
-      const request = requestAttemptStop(capability)
-      void request.completed.catch((error: unknown) => {
-        const message = error instanceof Error ? error.message : 'Unknown error'
-        pushToast({ level: 'danger', text: `Stop failed: ${message}` })
-      })
-    },
-    [pushToast],
-  )
   const composerStopCapability = useMemo(
     () => attemptStopCapability(composerStream),
     [composerStream],
@@ -740,18 +754,15 @@ export function Shell() {
     () => attemptStopCapability(keyboardStopAttempt),
     [keyboardStopAttempt],
   )
-  const requestKeyboardStop = useCallback(() => {
-    if (keyboardStopCapability?.kind === 'requestable') requestStop(keyboardStopCapability)
-  }, [keyboardStopCapability, requestStop])
   const selectedPathFollowKey = newestTranscriptStream
     ? `${newestTranscriptStream.streamId}:${newestTranscriptStream.messageId}`
     : null
   const selectedPathFollowTargetMessageId =
     newestTranscriptStream?.messageId ?? transcriptBinding?.seal.leafId ?? null
   const selectedPathRevealClaimKey = activeRevealRequest?.revision ?? null
-  const acknowledgeSelectedPathRevealClaim = useCallback(() => {
-    if (activeRevealRequest) acknowledgeActiveRevealRequest(activeRevealRequest)
-  }, [acknowledgeActiveRevealRequest, activeRevealRequest])
+  const acknowledgeSelectedPathRevealClaim = useTranscriptRevealAcknowledgement(
+    selectedPathRevealClaimKey,
+  )
 
   useEffect(() => {
     if (activeStorageRoute && chatModelOpen) setChatModelOpen(false)
@@ -1199,7 +1210,7 @@ export function Shell() {
         keyboardStopCapability?.kind === 'requestable'
       ) {
         e.preventDefault()
-        requestKeyboardStop()
+        requestStop(keyboardStopCapability)
       }
       // Edit-tree mode toggle (§10.14). Works globally; scoped by chat only
       // because the mode visually affects rows — the store field itself is
@@ -1235,7 +1246,6 @@ export function Shell() {
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
   }, [
-    requestKeyboardStop,
     keyboardStopCapability,
     activeChatId,
     setEditTreeMode,
@@ -1762,7 +1772,7 @@ export function Shell() {
           <a
             data-ui="icon-button"
             data-role="new-chat"
-            href={newChatHref()}
+            href={newChatHref(configurationSession.seed.profileId)}
             rel="noopener"
             aria-label="New chat"
             aria-keyshortcuts="Meta+Shift+O Control+Shift+O"
@@ -2235,9 +2245,9 @@ function useSampleAndHoldPresentation<T>(
 ): { readonly value: T | null; readonly retained: boolean } {
   const lastCommittedValue = useRef(value)
   useLayoutEffect(() => {
-    if (ready && value !== null) lastCommittedValue.current = value
+    if (ready || value === null) lastCommittedValue.current = value
   }, [ready, value])
-  const presented = ready ? value : lastCommittedValue.current
+  const presented = ready || value === null ? value : lastCommittedValue.current
   return {
     value: presented,
     retained: !ready && presented !== null,

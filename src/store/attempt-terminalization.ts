@@ -114,6 +114,7 @@ interface AttemptTerminalProjectionBase {
   readonly finishedAt: number
   readonly decision: AttemptTerminalDecision
   readonly selectedKeyId?: KeyId
+  readonly nanoGptBilling?: GenerationMeta['nanoGptBilling']
   readonly reasoningCarryForward: PersistedReasoningCarryForward
   readonly reasoningVisibility: PersistedInboundReasoningVisibility
 }
@@ -183,7 +184,9 @@ export async function projectAttemptTerminal(
           postCommit,
           continuationText: projected.continuationText,
           continuationAnnotations: projected.continuationAnnotations,
-          attempt: projected.attempt,
+          attempt: input.nanoGptBilling
+            ? { ...projected.attempt, nanoGptBilling: input.nanoGptBilling }
+            : projected.attempt,
         }
       },
     }
@@ -244,7 +247,12 @@ export async function projectAttemptTerminal(
     }
   }
   const terminalDecision = decision
-  const terminalProjection = projected
+  const terminalProjection = input.nanoGptBilling
+    ? {
+        ...projected,
+        generation: { ...projected.generation, nanoGptBilling: input.nanoGptBilling },
+      }
+    : projected
   const terminalGeneratedOutput = generatedOutput
   const terminalBody = terminalGeneratedOutput
     ? { ...terminalProjection.body, content: terminalGeneratedOutput.content }

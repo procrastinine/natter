@@ -35,6 +35,7 @@ const ATTACHMENT_ORIGINS = new Set([
 ])
 const CONNECTION_KINDS = new Set([
   'openrouter',
+  'nanogpt',
   'openai-compatible',
   'anthropic',
   'google',
@@ -55,6 +56,8 @@ const GENERATION_APIS = new Set([
   'anthropic-messages',
   'completion',
   'video-generation',
+  'image-generation',
+  'audio-generation',
 ])
 const GENERATION_STATUSES = new Set([
   'preparing',
@@ -210,6 +213,9 @@ function assertModelResolution(value: unknown): void {
   const row = object(value, 'chat.modelResolution')
   string(row.intentId, 'chat.modelResolution.intentId')
   string(row.sourceModelId, 'chat.modelResolution.sourceModelId')
+  if (row.nanoGptSourceKind !== undefined) {
+    enumValue(row.nanoGptSourceKind, CONNECTION_KINDS, 'chat.modelResolution.nanoGptSourceKind')
+  }
   integer(row.expectedConfigurationVersion, 'chat.modelResolution.expectedConfigurationVersion')
   const target = object(row.target, 'chat.modelResolution.target')
   string(target.profileId, 'chat.modelResolution.target.profileId')
@@ -285,6 +291,32 @@ function assertChatSettings(value: unknown, label: string): void {
   if (row.responses !== undefined) {
     const responses = object(row.responses, `${label}.responses`)
     boolean(responses.store, `${label}.responses.store`)
+  }
+  if (row.nanogpt !== undefined) {
+    const options = object(row.nanogpt, `${label}.nanogpt`)
+    for (const field of [
+      'privateRouting',
+      'payAsYouGo',
+      'cacheCapableOnly',
+      'stickyCacheProvider',
+      'webSearch',
+    ]) {
+      optionalBoolean(options[field], `${label}.nanogpt.${field}`)
+    }
+    if (options.fallbackModels !== undefined)
+      strings(options.fallbackModels, `${label}.nanogpt.fallbackModels`)
+    if (options.routing !== undefined) {
+      const routing = object(options.routing, `${label}.nanogpt.routing`)
+      string(routing.profileId, `${label}.nanogpt.routing.profileId`)
+      string(routing.modelId, `${label}.nanogpt.routing.modelId`)
+      if (routing.order !== undefined) strings(routing.order, `${label}.nanogpt.routing.order`)
+      if (routing.sort !== undefined)
+        enumValue(
+          routing.sort,
+          new Set(['price', 'latency', 'throughput']),
+          `${label}.nanogpt.routing.sort`,
+        )
+    }
   }
 }
 

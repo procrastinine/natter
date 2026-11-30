@@ -8,7 +8,7 @@ export async function createConnectionWithSeedPreset(
   input: CreateConnectionIntent & { readonly initialPresetName: string },
 ): Promise<ConfigurationDomainResult<'connection.create'>> {
   let model = input.initialPresetModel
-  if (model === undefined) {
+  if (model === undefined && input.kind !== 'nanogpt') {
     try {
       const { loadConfigurationConnectionModelCatalog } = await loadConnectionProbeApplication()
       const catalog = await loadConfigurationConnectionModelCatalog({
@@ -24,6 +24,6 @@ export async function createConnectionWithSeedPreset(
   }
   return configurationApplication.createConnection({
     ...input,
-    initialPresetModel: model,
+    initialPresetModel: model ?? '',
   })
 }

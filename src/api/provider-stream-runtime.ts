@@ -1,5 +1,9 @@
 import { logStreamDebug, logStreamDebugError, type StreamDebugTrace } from '../lib/debug-streams'
-import type { ProviderDispatchResult } from './client'
+import {
+  cancelUnusedResponseBody,
+  type ProviderDispatchResult,
+  releaseResponseBodyTimeout,
+} from './client'
 import type { ProviderJsonValidation } from './provider-json-boundary'
 import { decodeProviderStreamFrame, decodeValidatedProviderJson, parseSSE } from './sse'
 import type { StreamAdapter, StreamIntegrityEvent } from './stream-integrity'
@@ -11,6 +15,7 @@ export interface ProviderStreamRuntime<Frame, Buffered, Chunk> {
   readonly dispatched: Promise<ProviderDispatchResult>
   readonly signal?: AbortSignal
   readonly generationId: (response: Response) => string | undefined
+  readonly headChunk?: (generationId: string) => Chunk
   readonly validateBuffered: ProviderJsonValidator<Buffered>
   readonly validateFrame: ProviderJsonValidator<Frame>
   readonly bufferedChunk: (value: Buffered, generationId: string | undefined) => Chunk
@@ -26,6 +31,7 @@ export async function* consumeProviderStream<Frame, Buffered, Chunk>(
   const { response, debugTrace } = await runtime.dispatched
   try {
     const generationId = runtime.generationId(response)
+    if (generationId && runtime.headChunk) yield runtime.headChunk(generationId)
     const contentType = response.headers.get('content-type') ?? ''
     if (!/text\/event-stream/i.test(contentType)) {
       const result = await decodeValidatedProviderJson(response, runtime.validateBuffered)
@@ -68,6 +74,11 @@ export async function* consumeProviderStream<Frame, Buffered, Chunk>(
   } catch (error) {
     if (debugTrace) logStreamDebugError(debugTrace, error)
     throw error
+  } finally {
+    if (runtime.headChunk && !response.bodyUsed) {
+      cancelUnusedResponseBody(response)
+      releaseResponseBodyTimeout(response)
+    }
   }
 }
 

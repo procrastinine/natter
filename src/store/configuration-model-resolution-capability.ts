@@ -215,7 +215,7 @@ async function drainTarget(
     const queryKey = modelsCacheKey(modelCatalogQueryForConnectionKind(page.profileKind))
     if (page.models.kind === 'loaded') {
       knownModels = page.models.token
-      candidates = normalizeModelsResponse(page.models.row.payload)
+      candidates = normalizeModelsResponse(page.models.row.payload, page.profileKind)
       catalog = {
         kind: 'cached',
         queryKey,
@@ -229,7 +229,7 @@ async function drainTarget(
     } else {
       const transient = transientCatalogs.get(configurationRequestRevisionKey(page.target))
       if (!transient) return targetProgress
-      candidates = normalizeModelsResponse(transient.row.payload)
+      candidates = normalizeModelsResponse(transient.row.payload, page.profileKind)
       catalog = {
         kind: 'transient',
         queryKey,
@@ -250,7 +250,12 @@ async function drainTarget(
         requestKeyId: page.requestKeyId,
         target: page.target,
         pendingTarget: pending.target,
-        modelId: resolveModelIdFromCatalog(pending.sourceModelId, page.profileKind, candidates),
+        modelId: resolveModelIdFromCatalog(
+          pending.sourceModelId,
+          page.profileKind,
+          candidates,
+          pending.nanoGptSourceKind,
+        ),
         catalog,
         expectedConfigurationVersion: pending.expectedConfigurationVersion,
         now: Date.now(),

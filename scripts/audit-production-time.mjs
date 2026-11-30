@@ -230,6 +230,8 @@ const CLOCK_INVENTORY = {
     rationale:
       'Wall time is compared with a provider cache TTL, persisted retry/deadline, retention cutoff, or cross-tab lease; durable evidence and fences own correctness.',
     ids: [
+      'src/ui/chat/MessageInfo.tsx|lookup|Date.now|1',
+      'src/ui/chat/MessageInfo.tsx|lookup|Date.now|2',
       'src/api/privacy-scrape.ts|fetchPrivacyScrape|Date.now|1',
       'src/core/defaults.ts|resolveDefaultModel|Date.now|1',
       'src/store/configuration-discovery-coordinator.ts|evaluate|Date.now|1',
@@ -248,7 +250,6 @@ const CLOCK_INVENTORY = {
       'src/store/generated-output-localization-runtime.ts|scheduleWake|Date.now|1',
       'src/store/generation-admission.ts|generationAdmissionDecision|Date.now|1',
       'src/store/generation-admission.ts|capturedPrivacyRowIsFresh|Date.now|1',
-      'src/store/generation-admission.ts|capturedEndpointsRowIsFresh|Date.now|1',
       'src/store/recovery-retry-scheduler.ts|recordFailure|Date.now|1',
       'src/store/recovery-retry-scheduler.ts|armTimer|Date.now|1',
       'src/store/recovery-retry-scheduler.ts|runDue|Date.now|1',
@@ -460,6 +461,11 @@ const DATE_CONSTRUCTION_INVENTORY = {
 }
 
 const DATE_OPERATION_INVENTORY = {
+  'external-charge-retry': {
+    rationale:
+      'The provider Retry-After HTTP date bounds an explicit billing lookup; no automatic retry is scheduled.',
+    ids: ['src/ui/chat/MessageInfo.tsx|lookup|Date.parse|result.retryAfter|1'],
+  },
   'external-model-expiration': {
     rationale:
       'Provider-supplied expiration dates are parsed once while choosing an onboarding default; the resulting timestamp is compared with an explicit freshness horizon.',
@@ -829,7 +835,6 @@ const TEMPORAL_INPUT_INVENTORY = {
       'src/store/generated-output-localization-runtime.ts|processRemoteDownload|now|Date.now()|2',
       'src/store/generated-output-localization-runtime.ts|failClaim|now|Date.now()|1',
       'src/store/generation-admission.ts|capturedPrivacyRowIsFresh|now|Date.now()|1',
-      'src/store/generation-admission.ts|capturedEndpointsRowIsFresh|now|Date.now()|1',
       'src/store/generation-attempt-runner.ts|runGenerationAttempt|now|publishNow|1',
       'src/store/generation-attempt-runner.ts|task|now|publishNow|1',
       'src/store/generation-engine.ts|runGeneration|now|preparedState.result.lease.startedAt|1',

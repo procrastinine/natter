@@ -1,6 +1,5 @@
 // @vitest-environment node
 
-import type { BundledLanguage } from 'shiki/langs'
 import type { CodeHighlighterPlugin, ThemeInput } from 'streamdown'
 import { describe, expect, it } from 'vitest'
 import {
@@ -19,14 +18,14 @@ describe('Shiki code plugin', () => {
     expect(SHIKI_SUPPORTED_LANGUAGES).toHaveLength(32)
     expect(plugin.supportsLanguage('javascript')).toBe(true)
     expect(plugin.supportsLanguage('js')).toBe(true)
-    expect(plugin.supportsLanguage(' JS ' as BundledLanguage)).toBe(true)
+    expect(plugin.supportsLanguage(' JS ')).toBe(true)
     expect(plugin.supportsLanguage('bash')).toBe(true)
     expect(plugin.supportsLanguage('c++')).toBe(true)
     expect(plugin.supportsLanguage('dockerfile')).toBe(true)
     expect(plugin.supportsLanguage('py')).toBe(true)
     expect(plugin.supportsLanguage('yml')).toBe(true)
     expect(plugin.supportsLanguage('abap')).toBe(false)
-    expect(plugin.supportsLanguage('definitely-not-a-language' as BundledLanguage)).toBe(false)
+    expect(plugin.supportsLanguage('definitely-not-a-language')).toBe(false)
   })
 
   it('uses the configured pair and loads each of the four allowed themes', async () => {
@@ -76,7 +75,7 @@ describe('Shiki code plugin', () => {
   it('falls unknown language tags back to exact plain text', async () => {
     const plugin = createShikiCodePlugin()
     const code = 'unregistered-language <must stay literal> 884219'
-    const result = await highlight(plugin, code, 'unregistered-language' as BundledLanguage)
+    const result = await highlight(plugin, code, 'unregistered-language')
 
     expect(textFrom(result)).toBe(code)
   })
@@ -92,7 +91,7 @@ describe('Shiki code plugin', () => {
     ] as const
 
     for (const [language, code] of cases) {
-      expect(textFrom(await highlight(plugin, code, language as BundledLanguage))).toBe(code)
+      expect(textFrom(await highlight(plugin, code, language))).toBe(code)
     }
   })
 
@@ -102,22 +101,22 @@ describe('Shiki code plugin', () => {
     const suffix = 'z'.repeat(120)
     const firstCode = `${prefix}alpha${suffix}`
     const secondCode = `${prefix}bravo${suffix}`
-    const first = await highlight(plugin, firstCode, 'text' as BundledLanguage)
-    const second = await highlight(plugin, secondCode, 'text' as BundledLanguage)
+    const first = await highlight(plugin, firstCode, 'text')
+    const second = await highlight(plugin, secondCode, 'text')
 
     expect(textFrom(first)).toBe(firstCode)
     expect(textFrom(second)).toBe(secondCode)
     expect(
       plugin.highlight({
         code: firstCode,
-        language: 'text' as BundledLanguage,
+        language: 'text',
         themes: defaultThemes,
       }),
     ).toBe(first)
     expect(
       plugin.highlight({
         code: secondCode,
-        language: 'text' as BundledLanguage,
+        language: 'text',
         themes: defaultThemes,
       }),
     ).toBe(second)
@@ -127,7 +126,7 @@ describe('Shiki code plugin', () => {
 function highlight(
   plugin: CodeHighlighterPlugin,
   code: string,
-  language: BundledLanguage,
+  language: string,
 ): Promise<PluginHighlightResult> {
   return new Promise((resolve) => {
     const immediate = plugin.highlight({ code, language, themes: plugin.getThemes() }, resolve)

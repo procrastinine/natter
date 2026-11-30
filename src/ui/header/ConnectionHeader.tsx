@@ -8,12 +8,16 @@ import {
   useState,
   useSyncExternalStore,
 } from 'react'
+import { requestPresentationConfirmation } from '../../app/presentation-dialog'
 import type { ChatId, ConnectionKind, ConnectionProfile, ProfileId } from '../../core/types'
 import {
   useConnectionManagerCatalog,
   useConnectionProfileCatalog,
 } from '../../hooks/useConfigurationCatalog'
-import { configurationApplication } from '../../store/configuration-application'
+import {
+  configurationApplication,
+  NanoGptSwitchReview,
+} from '../../store/configuration-application'
 import {
   configurationController,
   currentActiveConfigurationSelection,
@@ -46,13 +50,14 @@ async function runConnectionTest(input: ConfigurationConnectionProbeInput): Prom
 }
 
 interface ConnectionSaveResult {
-  profileId: ProfileId
+  profile: Pick<ConnectionProfile, 'id' | 'kind'>
   activate: boolean
   seed?: ActiveConfigurationSeed
 }
 
 const KIND_LABEL: Record<ConnectionKind, string> = {
   openrouter: 'OpenRouter',
+  nanogpt: 'NanoGPT',
   'openai-compatible': 'OpenAI',
   anthropic: 'Anthropic',
   google: 'Google',
@@ -62,6 +67,7 @@ const KIND_LABEL: Record<ConnectionKind, string> = {
 
 const KIND_DEFAULT_NAME: Record<ConnectionKind, string> = {
   openrouter: 'OpenRouter',
+  nanogpt: 'NanoGPT',
   'openai-compatible': 'OpenAI',
   anthropic: 'Anthropic',
   google: 'Google',
@@ -71,6 +77,7 @@ const KIND_DEFAULT_NAME: Record<ConnectionKind, string> = {
 
 const KIND_ORDER: readonly ConnectionKind[] = [
   'openrouter',
+  'nanogpt',
   'openai-compatible',
   'anthropic',
   'google',
@@ -80,6 +87,7 @@ const KIND_ORDER: readonly ConnectionKind[] = [
 
 const KIND_LOCKED_BASE_URL: Record<ConnectionKind, string | null> = {
   openrouter: 'https://openrouter.ai/api/v1',
+  nanogpt: 'https://api.nano-gpt.com/api/v1',
   'openai-compatible': 'https://api.openai.com/v1',
   anthropic: 'https://api.anthropic.com/v1',
   google: 'https://generativelanguage.googleapis.com/v1beta/openai',
@@ -89,6 +97,7 @@ const KIND_LOCKED_BASE_URL: Record<ConnectionKind, string | null> = {
 
 const KIND_DEFAULT_BASE_URL: Record<ConnectionKind, string> = {
   openrouter: 'https://openrouter.ai/api/v1',
+  nanogpt: 'https://api.nano-gpt.com/api/v1',
   'openai-compatible': 'https://api.openai.com/v1',
   anthropic: 'https://api.anthropic.com/v1',
   google: 'https://generativelanguage.googleapis.com/v1beta/openai',
@@ -330,11 +339,35 @@ export function ConnectionHeader({
     async (id: ProfileId, seed?: ActiveConfigurationSeed) => {
       const intent = configurationController.claimIntent()
       if (activeChatId) {
-        return configurationApplication.switchChatProfile({
+        const target = {
           chatId: activeChatId,
           profileId: id,
           isCurrent: () => configurationController.intentIsCurrent(intent),
-        })
+        }
+        try {
+          return await configurationApplication.switchChatProfile(target)
+        } catch (error) {
+          if (!(error instanceof NanoGptSwitchReview)) throw error
+          const message = [
+            error.privacyGap ? 'The destination has a different retention policy.' : '',
+            error.modelGap ? 'Choose a model on the destination after switching.' : '',
+          ]
+            .filter(Boolean)
+            .join(' ')
+          if (!target.isCurrent()) return { kind: 'configuration-noop' } as const
+          const confirmed = await requestPresentationConfirmation({
+            title: 'Switch connection?',
+            message,
+            confirmLabel: 'Switch connection',
+            tone: 'warning',
+          })
+          if (!confirmed || !target.isCurrent()) return { kind: 'configuration-noop' } as const
+          return configurationApplication.switchChatProfile({
+            ...target,
+            allowPrivacyChange: error.privacyGap,
+            allowModelChange: error.modelGap,
+          })
+        }
       }
       if (!configurationController.intentIsCurrent(intent)) return null
       if (seed) configurationController.rememberSeed(seed)
@@ -361,7 +394,11 @@ export function ConnectionHeader({
       try {
         const result = await activateProfile(id)
         if (profileSwitchRunRef.current !== run) return
-        if (activeChatId && result?.kind !== 'chat-updated') {
+        if (
+          activeChatId &&
+          result?.kind !== 'chat-updated' &&
+          result?.kind !== 'configuration-noop'
+        ) {
           setProfileSwitchError('Connection switch was not applied. Nothing was changed.')
         }
       } catch {
@@ -377,13 +414,15 @@ export function ConnectionHeader({
 
   const applySaveResult = useCallback(
     async (result: ConnectionSaveResult) => {
-      if (result.activate) {
-        await activateProfile(result.profileId, result.seed)
+      const switchAfterSave = result.activate && result.profile.kind === 'nanogpt' && activeChatId
+      if (result.activate && !switchAfterSave) {
+        await activateProfile(result.profile.id, result.seed)
       }
       setEditing(false)
       setSetupOpen(false)
+      if (switchAfterSave) void switchProfile(result.profile.id)
     },
-    [activateProfile],
+    [activateProfile, activeChatId, switchProfile],
   )
 
   const deleteCurrentProfile = useCallback(async () => {
@@ -793,7 +832,6 @@ interface ProfileSwitcherProps {
 }
 
 const LOAD_MORE_PROFILES_VALUE = '__natter_load_more_profiles__'
-const LOAD_PREVIOUS_PROFILES_VALUE = '__natter_load_previous_profiles__'
 
 function ProfileSwitcher({
   profiles,
@@ -817,10 +855,6 @@ function ProfileSwitcher({
         aria-busy={pending}
         data-state={pending ? 'pending' : 'settled'}
         onChange={(event) => {
-          if (event.target.value === LOAD_PREVIOUS_PROFILES_VALUE) {
-            onLoadPrevious()
-            return
-          }
           if (event.target.value === LOAD_MORE_PROFILES_VALUE) {
             onLoadMore()
             return
@@ -828,9 +862,6 @@ function ProfileSwitcher({
           void onSwitch(event.target.value)
         }}
       >
-        {hasPrevious ? (
-          <option value={LOAD_PREVIOUS_PROFILES_VALUE}>Earlier connections…</option>
-        ) : null}
         {profiles.map((p) => (
           <option key={p.id} value={p.id} disabled={p.archived === true}>
             {p.name}
@@ -839,6 +870,18 @@ function ProfileSwitcher({
         ))}
         {hasMore ? <option value={LOAD_MORE_PROFILES_VALUE}>Load more connections…</option> : null}
       </select>
+      {hasPrevious ? (
+        <IconButton
+          type="button"
+          data-ui="icon-button"
+          data-compact
+          aria-label="Previous profile page"
+          title="Previous profile page"
+          onClick={onLoadPrevious}
+        >
+          <ChevronIcon size={14} rotate={90} />
+        </IconButton>
+      ) : null}
       <Button
         type="button"
         data-ui="connection-new"
@@ -1050,7 +1093,7 @@ function ConnectionEditor({
         if (result.kind !== 'connection-saved') return
         const created = result.profile
         await onDone({
-          profileId: created.id,
+          profile: created,
           activate: true,
           ...(result.initialPreset
             ? {
@@ -1076,7 +1119,7 @@ function ConnectionEditor({
             ? {}
             : { expectedKeyMaterialRevision: keyMaterialRevision }),
         })
-        await onDone({ profileId: profile.id, activate: false })
+        await onDone({ profile, activate: false })
       }
     } catch (submitError) {
       setError(keyErrorMessage(submitError))
@@ -1378,7 +1421,7 @@ function ConnectionSetupModal({
       if (result.kind !== 'connection-saved') return
       const profile = result.profile
       await onSaved({
-        profileId: profile.id,
+        profile,
         activate: true,
         ...(result.initialPreset
           ? {

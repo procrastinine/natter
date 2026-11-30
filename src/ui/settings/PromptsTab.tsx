@@ -9,6 +9,7 @@ import {
   connectionConfigurationWriteTarget,
   workspaceConfigurationWriteInteraction,
 } from '../../app/presentation-interactions'
+import { isRouterKind } from '../../core/connection-defaults'
 import type { PrefillPlan } from '../../core/effective-endpoint-routing'
 import type { Chat, ConnectionProfile, EndpointPrefillCapability } from '../../core/types'
 import { usePresentationInteraction } from '../../hooks/usePresentationInteraction'
@@ -38,7 +39,7 @@ export function PromptsTab({ chat, profile, prefillPlan }: PromptsTabProps) {
         <PrefillSettingsSection key={`${chat.id}:prefill`} chat={chat} prefillPlan={prefillPlan} />
       ) : null}
       {profile &&
-      profile.kind !== 'openrouter' &&
+      !isRouterKind(profile.kind) &&
       profile.kind !== 'google' &&
       profile.kind !== 'anthropic' ? (
         <DirectPrefillCapabilityControl
@@ -91,7 +92,7 @@ function DirectPrefillCapabilityControl({
 
   return (
     <label data-control="prefill-capability-control">
-      <span>Direct endpoint assistant prefill</span>
+      <span>Assistant prefill format</span>
       <select
         value={value}
         disabled={writePending || !model}
@@ -108,13 +109,15 @@ function DirectPrefillCapabilityControl({
           })
         }}
       >
-        <option value="automatic">Automatic / unknown</option>
-        <option value="assistant-tail:none">Bare assistant tail</option>
-        <option value="assistant-tail:partial">Assistant tail + partial</option>
-        <option value="assistant-tail:prefix">Assistant tail + prefix</option>
-        <option value="unsupported">Unsupported</option>
+        <option value="automatic">Automatic</option>
+        <option value="assistant-tail:none">Assistant message</option>
+        <option value="assistant-tail:partial">Assistant message + partial flag</option>
+        <option value="assistant-tail:prefix">Assistant message + prefix flag</option>
+        <option value="unsupported">Off</option>
       </select>
-      <small>Applies to this model on this connection. Unknown endpoints are attempted once.</small>
+      <small>
+        Prefill starts the reply with text you supply. Choose the format this API accepts.
+      </small>
     </label>
   )
 }

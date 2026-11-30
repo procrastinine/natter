@@ -194,6 +194,25 @@ describe('fetch adapters', () => {
     vi.restoreAllMocks()
   })
 
+  it('adds usable NanoGPT media models when another media catalog cannot be loaded', async () => {
+    const text = { id: 'text-model' }
+    const image = { id: 'image-model', capabilities: { image_generation: true } }
+    const video = { id: 'video-model', capabilities: { text_to_video: true } }
+    vi.spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(jsonResponse({ data: [text] }))
+      .mockResolvedValueOnce(jsonResponse({ data: [null, 23, { capabilities: 'invalid' }, image] }))
+      .mockResolvedValueOnce(new Response(null, { status: 503 }))
+      .mockResolvedValueOnce(jsonResponse({ data: [video] }))
+    const profile = makeProfile({
+      kind: 'nanogpt',
+      baseUrl: 'https://provider.example/api/v1',
+    })
+
+    await expect(fetchModels({ profile, apiKey: 'synthetic' })).resolves.toEqual({
+      data: [text, image, video],
+    })
+  })
+
   it('fetchModels builds the right URL and passes auth', async () => {
     const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(jsonResponse({ data: [] }))
     await fetchModels(

@@ -5,6 +5,7 @@
 // non-OpenRouter connections and for free models.
 
 import { useEffect, useMemo, useRef, useState } from 'react'
+import { nanoGptPrivateRouting } from '../../core/provider-defaults'
 import { ProviderEndpointIndex, providerEndpointKey } from '../../core/provider-identity'
 import type { Chat } from '../../core/types'
 import type { UsePrivacyRoutingResult } from '../../hooks/useModelCatalog'
@@ -53,6 +54,23 @@ export function HeaderPrivacyBadge({ chat, routing }: HeaderPrivacyBadgeProps) {
       document.removeEventListener('keydown', onKey)
     }
   }, [open])
+
+  if (privacyPresentation.profile?.kind === 'nanogpt' && settings?.model) {
+    const privateRouting = nanoGptPrivateRouting(settings, routing.descriptor)
+    const label = privateRouting ? 'NanoGPT requires zero retention' : 'NanoGPT standard routing'
+    return (
+      <span
+        data-ui="header-privacy-badge"
+        data-ui-surface="header-privacy-badge"
+        data-privacy-tier={privateRouting ? 'green' : 'open'}
+        role="img"
+        aria-label={label}
+        title={label}
+      >
+        {privateRouting ? <LockIcon size={18} /> : <LockOpenIcon size={18} />}
+      </span>
+    )
+  }
 
   // Free models skip the filter entirely — render the open lock so the
   // user understands privacy routing doesn't apply here.

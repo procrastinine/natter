@@ -13,6 +13,7 @@ interface ConstructorSite {
   readonly column: number
   readonly offset: number
   readonly variant: string
+  readonly owner: string
   readonly confidence: string
   readonly role: string
 }
@@ -118,7 +119,7 @@ describe('production workspace protocol audit', () => {
         variants: 16,
         exclusiveVariants: 2,
         admissionFunctions: 6,
-        finiteAdmissions: 115,
+        finiteAdmissions: 116,
         unboundedAdmissions: 0,
         capabilityEscapes: 0,
       },
@@ -138,7 +139,7 @@ describe('production workspace protocol audit', () => {
       { admission: 'tryRunWorkspaceActionIfIdle', kinds: ['maintenance'] },
     ])
     expect(report.protocols.WorkspaceQuery).toMatchObject({
-      ingressSites: 101,
+      ingressSites: 103,
       dependencyProbeSites: 5,
       unclassifiedSites: 0,
       missingIngress: [],
@@ -149,6 +150,19 @@ describe('production workspace protocol audit', () => {
       unclassifiedSites: 0,
       missingIngress: [],
     })
+    expect(
+      report.roots.admissions.find((site) => site.owner === 'lookupNanoGptCharge'),
+    ).toMatchObject({
+      path: 'src/store/configuration-application.ts',
+      admission: 'runWorkspaceAction',
+      kinds: ['configuration'],
+    })
+    expect(
+      report.protocols.WorkspaceQuery.constructorSites
+        .filter((site) => site.owner === 'lookupNanoGptCharge' && site.role === 'ingress')
+        .map((site) => site.variant)
+        .sort(),
+    ).toEqual(['configuration.discovery-snapshot', 'key.get'])
     expect(report.protocols.WorkspaceQuery.variants).toHaveLength(66)
     expect(report.protocols.WorkspaceCommand.variants).toHaveLength(65)
     expect(

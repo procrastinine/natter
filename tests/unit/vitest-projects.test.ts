@@ -129,7 +129,7 @@ describe('Node unit test ownership', () => {
       },
     ])
     for (const config of configurations) {
-      expect(config).not.toHaveProperty('extends')
+      expect(config.extends).toBe(false)
       expect(config).toMatchObject({
         base: './',
         plugins: [{ name: 'fresh-base-plugin' }],

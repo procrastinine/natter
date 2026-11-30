@@ -644,7 +644,7 @@
   flex: 1 1 auto;
 }
 
-[data-ui="provider-picker-toggle"] input[type="checkbox"] {
+[data-ui="provider-picker-toggle"] input:is([type="checkbox"], [type="radio"]) {
   accent-color: var(--color-accent);
   flex: 0 0 auto;
   margin-top: 2px;
@@ -735,6 +735,19 @@
 
 [data-ui="provider-picker-footer"] [data-ui="field-inline-action"] {
   margin-left: 0;
+}
+
+[data-ui="provider-routing-options"] > summary {
+  font-size: var(--font-size-sm);
+}
+
+[data-ui="provider-routing-options"][open] > summary::before {
+  transform: rotate(90deg);
+}
+
+[data-ui="provider-routing-options"] > [data-ui="field-group"] {
+  margin-top: var(--space-2);
+  font-size: var(--font-size-sm);
 }
 
 /* ---------- Context gauge ---------- */

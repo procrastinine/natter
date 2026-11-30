@@ -322,6 +322,15 @@
   align-items: center;
 }
 
+[data-ui="header-privacy-badge"][role="img"] {
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  color: var(--color-fg-secondary);
+}
+
+[data-ui="header-privacy-badge"][data-privacy-tier="green"],
 [data-ui="header-privacy-badge"] [data-ui="icon-button"][data-privacy-tier="green"] {
   color: var(--color-privacy-green, #16a34a);
 }

@@ -107,6 +107,7 @@ export interface ChatCompletionsTransformOptions {
   // the request planner so direct/custom OpenAI-compatible endpoints never see
   // OpenRouter's `provider` extension.
   allowProviderRouting?: boolean
+  nanoGpt?: boolean
   // Provider-hosted server tools. Each provider maps to its native wire shape;
   // callers must pass the concrete provider instead of a generic boolean.
   hostedToolsProvider?: HostedToolProvider
@@ -603,7 +604,7 @@ export function toChatCompletions(
   if (gate('reasoning')) {
     const reasoning = buildReasoning(
       settings,
-      opts.reasoning.carrier === 'openrouter-reasoning-details',
+      opts.nanoGpt || opts.reasoning.carrier === 'openrouter-reasoning-details',
     )
     if (reasoning) {
       wire.reasoning = reasoning
@@ -926,6 +927,7 @@ function inlineReasoningVisibilityEvidence(
 // ---------------------------------------------------------------------------
 
 export interface ResponsesTransformOptions {
+  attachmentPartsByMessageId?: ReadonlyMap<MessageId, readonly unknown[]>
   capabilities?: CapabilityDescriptor
   prefillPlan: PrefillPlan
   stream?: boolean
@@ -1011,6 +1013,15 @@ export function toResponses(
       opts.reasoningCarryForwardByMessageId?.get(message.id) ?? 'none',
       reasoningResolver,
     )
+    const attachments = opts.attachmentPartsByMessageId?.get(message.id)
+    if (attachments?.length) {
+      const part = projected.items.find((item) => item.type === 'message' && item.role === 'user')
+      if (!part?.content)
+        throw new Error('NanoGPT Responses requires attachments on user messages.')
+      part.content.push(
+        ...attachments.map((attachment) => toNanoGptMediaPart(attachment, 'responses')),
+      )
+    }
     input.push(...projected.items)
     reasoningCarryForward = mergeSealedReasoningCarryForward(
       reasoningCarryForward,
@@ -1331,6 +1342,7 @@ function toChatReasoningDetail(detail: ReasoningDetail): ReasoningDetail {
 // ---------------------------------------------------------------------------
 
 export interface AnthropicMessagesTransformOptions {
+  attachmentPartsByMessageId?: ReadonlyMap<MessageId, readonly unknown[]>
   capabilities?: CapabilityDescriptor
   prefillPlan: PrefillPlan
   stream?: boolean
@@ -1399,6 +1411,16 @@ export function toAnthropicMessages(
       opts.reasoningCarryForwardByMessageId?.get(message.id) ?? 'none',
       reasoningResolver,
     )
+    const attachments = opts.attachmentPartsByMessageId?.get(message.id)
+    if (attachments?.length) {
+      const part = projected.messages.find((item) => item.role === 'user')
+      if (!part || !Array.isArray(part.content) || message.role !== 'user') {
+        throw new Error('NanoGPT Messages requires attachments on user messages.')
+      }
+      part.content.push(
+        ...attachments.map((attachment) => toNanoGptMediaPart(attachment, 'messages')),
+      )
+    }
     messages.push(...projected.messages)
     reasoningCarryForward = mergeSealedReasoningCarryForward(
       reasoningCarryForward,
@@ -1695,6 +1717,41 @@ function anthropicImageSource(
   }
   if (/^https?:/iu.test(url)) return { type: 'url', url }
   return null
+}
+
+function toNanoGptMediaPart(value: unknown, api: 'responses' | 'messages'): AnthropicContentBlock {
+  const part = value as {
+    type: string
+    text?: string
+    image_url?: { url: string; detail?: string }
+    video_url?: { url: string }
+    file?: { file_data: string; filename: string }
+  }
+  if (part.type === 'text')
+    return { type: api === 'responses' ? 'input_text' : 'text', text: part.text }
+  if (api === 'responses') {
+    if (part.image_url)
+      return {
+        type: 'input_image',
+        image_url: part.image_url.url,
+        ...(part.image_url.detail ? { detail: part.image_url.detail } : {}),
+      }
+    if (part.video_url) return { type: 'input_video', video_url: part.video_url.url }
+    if (part.file)
+      return {
+        type: 'input_file',
+        filename: part.file.filename,
+        ...(part.file.file_data.startsWith('data:')
+          ? { file_data: part.file.file_data }
+          : { file_url: part.file.file_data }),
+      }
+  } else {
+    const url = part.image_url?.url ?? part.video_url?.url ?? part.file?.file_data
+    const source = url ? anthropicImageSource(url) : null
+    if (source)
+      return { type: part.image_url ? 'image' : part.video_url ? 'video' : 'document', source }
+  }
+  throw new Error('This NanoGPT API mode does not support an attachment in the current context.')
 }
 
 // ---------------------------------------------------------------------------

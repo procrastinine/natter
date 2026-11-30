@@ -9,7 +9,13 @@ import {
   RATIO_BOUNDS,
   tokenizerFamilyForModel,
 } from '../../core/token-calibration'
-import type { GenerationServerToolCall, Message as MessageRow } from '../../core/types'
+import type {
+  GenerationServerToolCall,
+  Message as MessageRow,
+  NanoGptBillingReference,
+} from '../../core/types'
+import { lookupNanoGptCharge } from '../../store/configuration-application'
+import { Button } from '../primitives/Button'
 
 interface MessageInfoProps {
   message: MessageRow
@@ -119,7 +125,18 @@ export function MessageInfo({
   }
   if (gen?.cost !== undefined) {
     const prefix = gen.costSource === 'estimated' ? '≈ ' : ''
-    rows.push(['Cost', `${prefix}$${gen.cost.toFixed(6)}`])
+    const currency = usage?.currency ?? 'USD'
+    const amount = gen.cost.toFixed(6)
+    rows.push([
+      'Cost',
+      currency === 'USD' ? `${prefix}$${amount}` : `${prefix}${amount} ${currency}`,
+    ])
+  }
+  if (gen?.nanoGptBilling) {
+    rows.push([
+      'NanoGPT billing',
+      <NanoGptCharge key={gen.nanoGptBilling.requestId} reference={gen.nanoGptBilling} />,
+    ])
   }
   // Phase B calibration readout. ALWAYS computed so pre-Phase-B rows
   // (no originalCharCount) still show an estimate — the UI reads the
@@ -193,6 +210,49 @@ export function MessageInfo({
         </div>
       ))}
     </dl>
+  )
+}
+
+function NanoGptCharge({ reference }: { reference: NanoGptBillingReference }) {
+  const [busy, setBusy] = useState(false)
+  const [status, setStatus] = useState('')
+  const [retryAfter, setRetryAfter] = useState(0)
+  async function lookup() {
+    const now = Date.now()
+    if (now < retryAfter) {
+      setStatus(`Try again in ${Math.ceil((retryAfter - now) / 1_000)} seconds.`)
+      return
+    }
+    setBusy(true)
+    try {
+      const result = await lookupNanoGptCharge(reference)
+      if (result.kind === 'charge') {
+        setStatus(`${result.cost} ${result.currency} recorded primary charge`)
+      } else {
+        const receivedAt = Date.now()
+        const seconds = Number(result.retryAfter)
+        const delay =
+          result.retryAfter === null
+            ? 30_000
+            : Number.isFinite(seconds)
+              ? seconds * 1_000
+              : Date.parse(result.retryAfter) - receivedAt
+        setRetryAfter(receivedAt + (Number.isFinite(delay) ? Math.max(0, delay) : 30_000))
+        setStatus('Charge unavailable. NanoGPT may still be recording it.')
+      }
+    } catch (error) {
+      setStatus(error instanceof Error ? error.message : 'Charge lookup failed.')
+    } finally {
+      setBusy(false)
+    }
+  }
+  return (
+    <span>
+      <Button disabled={busy} onClick={() => void lookup()}>
+        Look up charge
+      </Button>
+      {status ? <span role="status">{status}</span> : null}
+    </span>
   )
 }
 
@@ -307,3 +367,5 @@ function reasoningTimingRow(
       : `${seconds} s`
   return ['Reasoning time', value]
 }
+
+import { useState } from 'react'

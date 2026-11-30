@@ -64,7 +64,7 @@ describe('nested configuration protocol audit', () => {
       constructorSites: 50,
       reachableCommands: 44,
       resultVariants: 13,
-      resultConstructorSites: 108,
+      resultConstructorSites: 110,
       resultMappings: 44,
       problems: [],
     })

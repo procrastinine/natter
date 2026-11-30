@@ -9,6 +9,7 @@ import {
   lazy,
   memo,
   type ReactNode,
+  type RefObject,
   Suspense,
   useCallback,
   useEffect,
@@ -62,7 +63,11 @@ import { Button } from '../primitives/Button'
 import { Message } from './Message'
 import type { InsertSlot } from './MessageActions'
 import { PrefillSettingsPrompt } from './PrefillSettingsPrompt'
-import { useScrollRegionCommands, useScrollRegionState } from './ScrollRegion'
+import {
+  type ScrollRegionCommands,
+  useScrollRegionCommands,
+  useScrollRegionState,
+} from './ScrollRegion'
 
 const ImportModal = lazy(() =>
   import('./ImportModal').then((module) => ({ default: module.ImportModal })),
@@ -203,13 +208,9 @@ const MessageListSurface = memo(function MessageListSurface(props: MessageListSu
   // clicked" without forcing a controlled-selection state.
   const listRef = useRef<HTMLDivElement | null>(null)
   const virtualWindowRef = useRef<HTMLDivElement | null>(null)
-  const [listElement, setListElement] = useState<HTMLDivElement | null>(null)
+  const [listMounted, setListMounted] = useState(false)
   const [virtualScrollMargin, setVirtualScrollMargin] = useState(0)
-  const [historyDemandAnchor, setHistoryDemandAnchor] = useState<{
-    readonly messageId: MessageId
-    readonly coordinate: number
-    readonly revision: number
-  } | null>(null)
+  const [historyDemandAnchor, setHistoryDemandAnchor] = useState<HistoryDemandAnchor | null>(null)
   const historyDemandRevisionRef = useRef(0)
   const measuredVirtualMessageIdsRef = useRef(new Set<MessageId>())
   const measuringHistoryGeometryRef = useRef(false)
@@ -222,11 +223,7 @@ const MessageListSurface = memo(function MessageListSurface(props: MessageListSu
   const scrollRegionState = useScrollRegionState()
   const bindList = useCallback((node: HTMLDivElement | null) => {
     listRef.current = node
-    setListElement((current) => (current === node ? current : node))
-  }, [])
-  const focusedMessageId = useCallback((): MessageId | null => {
-    const el = listRef.current?.querySelector<HTMLElement>('[data-ui="message"]:focus-within')
-    return el?.getAttribute('data-message-id') ?? null
+    setListMounted(node !== null)
   }, [])
 
   const claimGenerationContinuity = useCallback((): number | null => {
@@ -426,7 +423,7 @@ const MessageListSurface = memo(function MessageListSurface(props: MessageListSu
       const activeTag = (document.activeElement?.tagName ?? '').toLowerCase()
       const isTyping = activeTag === 'input' || activeTag === 'textarea'
       if (isTyping) return
-      const focusedId = focusedMessageId()
+      const focusedId = focusedMessageInList(listRef.current)
       if (!focusedId) return
       const focusedRow = transcriptBodyWindowFindRow(branchSnapshot, focusedId)
       if (!focusedRow) return
@@ -455,14 +452,7 @@ const MessageListSurface = memo(function MessageListSurface(props: MessageListSu
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [
-    branchSnapshot,
-    branchSpine,
-    chatId,
-    focusedMessageId,
-    handleRegenerate,
-    mutationsUnavailable,
-  ])
+  }, [branchSnapshot, branchSpine, chatId, handleRegenerate, mutationsUnavailable])
 
   const roleMismatchIdsOnPath = useMemo(() => {
     const set = new Set<MessageId>()
@@ -490,14 +480,15 @@ const MessageListSurface = memo(function MessageListSurface(props: MessageListSu
     !point && renderableMessageRows.length > Math.max(1, messageInitialRenderWork)
   const measureVirtualRows = !point && renderableMessageRows.length > 0
   const layoutAnchorMessageId = scrollRegionCommands?.getLayoutAnchorMessageId() ?? null
-  const getVirtualMessageKey = useCallback(
-    (index: number) => renderableMessageRows[index]?.message.id ?? index,
-    [renderableMessageRows],
-  )
-  const renderableMessageIndexById = useMemo(
-    () => new Map(renderableMessageRows.map((row, index) => [row.message.id, index])),
-    [renderableMessageRows],
-  )
+  const { renderableMessageIds, renderableMessageIndexById } = useMemo(() => {
+    const renderableMessageIds: MessageId[] = []
+    const renderableMessageIndexById = new Map<MessageId, number>()
+    for (const { message } of renderableMessageRows) {
+      renderableMessageIndexById.set(message.id, renderableMessageIds.length)
+      renderableMessageIds.push(message.id)
+    }
+    return { renderableMessageIds, renderableMessageIndexById }
+  }, [renderableMessageRows])
   const currentUserScrollRevision = scrollRegionCommands?.getUserScrollRevision() ?? 0
   const generationContinuityMessageIds = useMemo(() => {
     if (
@@ -517,127 +508,22 @@ const MessageListSurface = memo(function MessageListSurface(props: MessageListSu
       current?.revision === revision && current.phase === 'releasing' ? null : current,
     )
   }, [generationContinuityIntent])
-  const extractVirtualMessageRange = useCallback(
-    (range: Range): number[] => {
-      const requiredIndices = new Set(defaultRangeExtractor(range))
-      if (scrollRegionState === 'follow' && renderableMessageRows.length > 0) {
-        const tailFloorStart = Math.max(
-          0,
-          renderableMessageRows.length - Math.max(1, messageInitialRenderWork),
-        )
-        for (let index = tailFloorStart; index < renderableMessageRows.length; index += 1) {
-          requiredIndices.add(index)
-        }
-      }
-      const retainedMessageIds = new Set([
-        scrollRegionCommands?.getLayoutAnchorMessageId() ?? null,
-        historyDemandAnchor?.messageId ?? null,
-        focusedMessageId(),
-        ...(generationContinuityIntent?.messageIds ?? []),
-      ])
-      for (const messageId of retainedMessageIds) {
-        if (!messageId) continue
-        const retainedIndex = renderableMessageIndexById.get(messageId) ?? -1
-        if (retainedIndex >= 0) requiredIndices.add(retainedIndex)
-      }
-      if (historyDemandAnchor) {
-        const anchorIndex = renderableMessageIndexById.get(historyDemandAnchor.messageId) ?? -1
-        for (let index = 0; index < anchorIndex; index += 1) {
-          const messageId = renderableMessageRows[index]?.message.id
-          if (messageId && !measuredVirtualMessageIdsRef.current.has(messageId)) {
-            requiredIndices.add(index)
-          }
-        }
-      }
-      return [...requiredIndices].sort((left, right) => left - right)
-    },
-    [
-      focusedMessageId,
-      generationContinuityIntent,
-      historyDemandAnchor,
-      messageInitialRenderWork,
-      renderableMessageIndexById,
-      renderableMessageRows,
-      scrollRegionCommands,
-      scrollRegionState,
-    ],
-  )
-  const applyVirtualizerScroll = useCallback(
-    (offset: number, options: { adjustments?: number }) => {
-      if (!shouldVirtualize) return
-      scrollRegionCommands?.applyVirtualizerOffset(offset, options.adjustments)
-    },
-    [scrollRegionCommands, shouldVirtualize],
-  )
-  const ignorePreVirtualMeasurementAdjustment = useCallback(() => false, [])
-  const reconcileVirtualMessageGeometry = useCallback(() => {
-    if (measuringHistoryGeometryRef.current) return
-    scrollRegionCommands?.reconcileLayoutAnchor()
-  }, [scrollRegionCommands])
-  const measureVirtualMessageSize = useCallback(
-    (
-      element: HTMLDivElement,
-      entry: ResizeObserverEntry | undefined,
-      instance: Virtualizer<HTMLDivElement, HTMLDivElement>,
-    ) => {
-      const index = instance.indexFromElement(element)
-      const key = instance.options.getItemKey(index)
-      const box = entry?.borderBoxSize[0]
-      const size = box
-        ? Math.round(box[instance.options.horizontal ? 'inlineSize' : 'blockSize'])
-        : (instance.itemSizeCache.get(key) ?? element.offsetHeight)
-      if (size > 0) measuredVirtualMessageIdsRef.current.add(String(key))
-      return size
-    },
-    [],
-  )
-  const adjustOnlyRowsBeforeLayoutAnchor = useCallback(
-    (item: VirtualItem, _delta: number, instance: Virtualizer<HTMLDivElement, HTMLDivElement>) => {
-      const anchorMessageId = scrollRegionCommands?.getLayoutAnchorMessageId() ?? null
-      const anchorIndex = anchorMessageId
-        ? renderableMessageIndexById.get(anchorMessageId)
-        : undefined
-      if (anchorIndex !== undefined) return item.index < anchorIndex
-      return (
-        item.start < (instance.scrollOffset ?? 0) &&
-        (!instance.itemSizeCache.has(item.key) || instance.scrollDirection !== 'backward')
-      )
-    },
-    [renderableMessageIndexById, scrollRegionCommands],
-  )
-  const messageVirtualizer = useVirtualizer<HTMLDivElement, HTMLDivElement>({
-    count: renderableMessageRows.length,
-    getScrollElement: () =>
-      listElement?.closest<HTMLDivElement>('[data-ui="scroll-region"]') ?? null,
-    estimateSize: () => TRANSCRIPT_VIRTUAL_ESTIMATED_ROW_HEIGHT,
-    getItemKey: getVirtualMessageKey,
-    overscan: Math.max(
-      1,
-      messageInitialRenderWork -
-        Math.ceil(
-          TRANSCRIPT_VIRTUAL_INITIAL_VIEWPORT_HEIGHT / TRANSCRIPT_VIRTUAL_ESTIMATED_ROW_HEIGHT,
-        ),
-    ),
-    initialRect: { width: 1280, height: TRANSCRIPT_VIRTUAL_INITIAL_VIEWPORT_HEIGHT },
-    initialOffset: () =>
-      listElement?.closest<HTMLDivElement>('[data-ui="scroll-region"]')?.scrollTop ?? 0,
-    scrollMargin: virtualScrollMargin,
-    scrollToFn: applyVirtualizerScroll,
-    rangeExtractor: extractVirtualMessageRange,
-    anchorTo: shouldVirtualize ? 'end' : 'start',
-    useFlushSync:
-      scrollRegionState === 'pinned' &&
-      generationContinuityIntent === null &&
-      historyDemandAnchor === null,
-    directDomUpdates: shouldVirtualize,
-    directDomUpdatesMode: 'position',
-    onChange: reconcileVirtualMessageGeometry,
-    measureElement: measureVirtualMessageSize,
-    enabled: measureVirtualRows,
+  const messageVirtualizer = useTranscriptVirtualizer({
+    renderableMessageIds,
+    renderableMessageIndexById,
+    listRef,
+    listMounted,
+    historyDemandAnchor,
+    generationContinuityIntent,
+    messageInitialRenderWork,
+    measuredVirtualMessageIdsRef,
+    measuringHistoryGeometryRef,
+    scrollRegionCommands,
+    scrollRegionState,
+    shouldVirtualize,
+    virtualScrollMargin,
+    measureVirtualRows,
   })
-  messageVirtualizer.shouldAdjustScrollPositionOnItemSizeChange = shouldVirtualize
-    ? adjustOnlyRowsBeforeLayoutAnchor
-    : ignorePreVirtualMeasurementAdjustment
   const bindVirtualWindow = useCallback(
     (node: HTMLDivElement | null) => {
       virtualWindowRef.current = node
@@ -674,22 +560,24 @@ const MessageListSurface = memo(function MessageListSurface(props: MessageListSu
   useLayoutEffect(() => {
     void windowLoadVisible
     const windowElement = virtualWindowRef.current
-    const region = listElement?.closest<HTMLElement>('[data-ui="scroll-region"]') ?? null
+    const region = listMounted
+      ? listRef.current?.closest<HTMLElement>('[data-ui="scroll-region"]')
+      : null
     if (!windowElement || !region) return
     const margin =
       windowElement.getBoundingClientRect().top -
       region.getBoundingClientRect().top +
       region.scrollTop
     setVirtualScrollMargin((current) => (Math.abs(current - margin) < 0.5 ? current : margin))
-  }, [listElement, windowLoadVisible])
+  }, [listMounted, windowLoadVisible])
   const virtualItems = shouldVirtualize ? messageVirtualizer.getVirtualItems() : []
   const mountedVirtualItems =
     shouldVirtualize && virtualItems.length > 0
       ? virtualItems
       : renderableMessageRows.map(
-          (_, index): VirtualItem => ({
+          ({ message }, index): VirtualItem => ({
             index,
-            key: getVirtualMessageKey(index),
+            key: message.id,
             start: 0,
             end: 0,
             size: 0,
@@ -985,6 +873,185 @@ const MessageListSurface = memo(function MessageListSurface(props: MessageListSu
     </div>
   )
 })
+
+interface HistoryDemandAnchor {
+  readonly messageId: MessageId
+  readonly coordinate: number
+  readonly revision: number
+}
+
+function focusedMessageInList(list: HTMLDivElement | null): MessageId | null {
+  const el = list?.querySelector<HTMLElement>('[data-ui="message"]:focus-within')
+  return el?.getAttribute('data-message-id') ?? null
+}
+
+interface TranscriptVirtualizerInput {
+  readonly renderableMessageIds: readonly MessageId[]
+  readonly renderableMessageIndexById: ReadonlyMap<MessageId, number>
+  readonly listRef: RefObject<HTMLDivElement | null>
+  readonly listMounted: boolean
+  readonly historyDemandAnchor: HistoryDemandAnchor | null
+  readonly generationContinuityIntent: GenerationContinuityIntent | null
+  readonly messageInitialRenderWork: number
+  readonly measuredVirtualMessageIdsRef: RefObject<Set<MessageId>>
+  readonly measuringHistoryGeometryRef: RefObject<boolean>
+  readonly scrollRegionCommands: ScrollRegionCommands | null
+  readonly scrollRegionState: ReturnType<typeof useScrollRegionState>
+  readonly shouldVirtualize: boolean
+  readonly virtualScrollMargin: number
+  readonly measureVirtualRows: boolean
+}
+
+function useTranscriptVirtualizer({
+  renderableMessageIds,
+  renderableMessageIndexById,
+  listRef,
+  listMounted,
+  historyDemandAnchor,
+  generationContinuityIntent,
+  messageInitialRenderWork,
+  measuredVirtualMessageIdsRef,
+  measuringHistoryGeometryRef,
+  scrollRegionCommands,
+  scrollRegionState,
+  shouldVirtualize,
+  virtualScrollMargin,
+  measureVirtualRows,
+}: TranscriptVirtualizerInput) {
+  const getItemKey = useCallback(
+    (index: number) => renderableMessageIds[index] ?? index,
+    [renderableMessageIds],
+  )
+  const extractVirtualMessageRange = useCallback(
+    (range: Range): number[] => {
+      const requiredIndices = new Set(defaultRangeExtractor(range))
+      if (scrollRegionState === 'follow' && renderableMessageIds.length > 0) {
+        const tailFloorStart = Math.max(
+          0,
+          renderableMessageIds.length - Math.max(1, messageInitialRenderWork),
+        )
+        for (let index = tailFloorStart; index < renderableMessageIds.length; index += 1) {
+          requiredIndices.add(index)
+        }
+      }
+      const retainedMessageIds = new Set([
+        scrollRegionCommands?.getLayoutAnchorMessageId() ?? null,
+        historyDemandAnchor?.messageId ?? null,
+        focusedMessageInList(listRef.current),
+        ...(generationContinuityIntent?.messageIds ?? []),
+      ])
+      for (const messageId of retainedMessageIds) {
+        if (!messageId) continue
+        const retainedIndex = renderableMessageIndexById.get(messageId) ?? -1
+        if (retainedIndex >= 0) requiredIndices.add(retainedIndex)
+      }
+      if (historyDemandAnchor) {
+        const anchorIndex = renderableMessageIndexById.get(historyDemandAnchor.messageId) ?? -1
+        for (let index = 0; index < anchorIndex; index += 1) {
+          const messageId = renderableMessageIds[index]
+          if (messageId && !measuredVirtualMessageIdsRef.current.has(messageId)) {
+            requiredIndices.add(index)
+          }
+        }
+      }
+      return [...requiredIndices].sort((left, right) => left - right)
+    },
+    [
+      listRef,
+      generationContinuityIntent,
+      historyDemandAnchor,
+      messageInitialRenderWork,
+      measuredVirtualMessageIdsRef,
+      renderableMessageIndexById,
+      renderableMessageIds,
+      scrollRegionCommands,
+      scrollRegionState,
+    ],
+  )
+  const applyVirtualizerScroll = useCallback(
+    (offset: number, options: { adjustments?: number }) => {
+      if (!shouldVirtualize) return
+      scrollRegionCommands?.applyVirtualizerOffset(offset, options.adjustments)
+    },
+    [scrollRegionCommands, shouldVirtualize],
+  )
+  const ignorePreVirtualMeasurementAdjustment = useCallback(() => false, [])
+  const reconcileVirtualMessageGeometry = useCallback(() => {
+    if (measuringHistoryGeometryRef.current) return
+    scrollRegionCommands?.reconcileLayoutAnchor()
+  }, [measuringHistoryGeometryRef, scrollRegionCommands])
+  const measureVirtualMessageSize = useCallback(
+    (
+      element: HTMLDivElement,
+      entry: ResizeObserverEntry | undefined,
+      instance: Virtualizer<HTMLDivElement, HTMLDivElement>,
+    ) => {
+      const index = instance.indexFromElement(element)
+      const key = instance.options.getItemKey(index)
+      const box = entry?.borderBoxSize[0]
+      const size = box
+        ? Math.round(box[instance.options.horizontal ? 'inlineSize' : 'blockSize'])
+        : (instance.itemSizeCache.get(key) ?? element.offsetHeight)
+      if (size > 0) measuredVirtualMessageIdsRef.current.add(String(key))
+      return size
+    },
+    [measuredVirtualMessageIdsRef],
+  )
+  const adjustOnlyRowsBeforeLayoutAnchor = useCallback(
+    (item: VirtualItem, _delta: number, instance: Virtualizer<HTMLDivElement, HTMLDivElement>) => {
+      const anchorMessageId = scrollRegionCommands?.getLayoutAnchorMessageId() ?? null
+      const anchorIndex = anchorMessageId
+        ? renderableMessageIndexById.get(anchorMessageId)
+        : undefined
+      if (anchorIndex !== undefined) return item.index < anchorIndex
+      return (
+        item.start < (instance.scrollOffset ?? 0) &&
+        (!instance.itemSizeCache.has(item.key) || instance.scrollDirection !== 'backward')
+      )
+    },
+    [renderableMessageIndexById, scrollRegionCommands],
+  )
+  const getScrollElement = () =>
+    listMounted
+      ? (listRef.current?.closest<HTMLDivElement>('[data-ui="scroll-region"]') ?? null)
+      : null
+  const messageVirtualizer = useVirtualizer<HTMLDivElement, HTMLDivElement>({
+    count: renderableMessageIds.length,
+    getScrollElement,
+    estimateSize: () => TRANSCRIPT_VIRTUAL_ESTIMATED_ROW_HEIGHT,
+    getItemKey,
+    overscan: Math.max(
+      1,
+      messageInitialRenderWork -
+        Math.ceil(
+          TRANSCRIPT_VIRTUAL_INITIAL_VIEWPORT_HEIGHT / TRANSCRIPT_VIRTUAL_ESTIMATED_ROW_HEIGHT,
+        ),
+    ),
+    initialRect: { width: 1280, height: TRANSCRIPT_VIRTUAL_INITIAL_VIEWPORT_HEIGHT },
+    initialOffset: () => getScrollElement()?.scrollTop ?? 0,
+    scrollMargin: virtualScrollMargin,
+    scrollToFn: applyVirtualizerScroll,
+    rangeExtractor: extractVirtualMessageRange,
+    anchorTo: shouldVirtualize ? 'end' : 'start',
+    useFlushSync:
+      scrollRegionState === 'pinned' &&
+      generationContinuityIntent === null &&
+      historyDemandAnchor === null,
+    directDomUpdates: shouldVirtualize,
+    directDomUpdatesMode: 'position',
+    onChange: reconcileVirtualMessageGeometry,
+    measureElement: measureVirtualMessageSize,
+    enabled: measureVirtualRows,
+  })
+  useLayoutEffect(() => {
+    // TanStack disconnects its observer on unmount but keeps the measured elements.
+    return () => messageVirtualizer.elementsCache.clear()
+  }, [messageVirtualizer])
+  messageVirtualizer.shouldAdjustScrollPositionOnItemSizeChange = shouldVirtualize
+    ? adjustOnlyRowsBeforeLayoutAnchor
+    : ignorePreVirtualMeasurementAdjustment
+  return messageVirtualizer
+}
 
 export const MessageList = MessageListSurface
 export const MessageListPoint = MessageListSurface

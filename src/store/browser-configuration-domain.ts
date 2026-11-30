@@ -5731,7 +5731,8 @@ function switchedProfileChat(
           id: resolveModelIdFromCatalog(
             command.model.resolution.sourceModelId,
             profile.kind,
-            normalizeModelsResponse(cachedModelsPayload),
+            normalizeModelsResponse(cachedModelsPayload, profile.kind),
+            command.model.resolution.nanoGptSourceKind,
           ),
         }
       : command.model

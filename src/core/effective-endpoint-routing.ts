@@ -10,6 +10,7 @@ import {
   type PrivacyFilterResult,
   type WireProviderPrivacy,
 } from './privacy-filter'
+import { resolveNanoGptEndpointSelection } from './provider-defaults'
 import { ProviderEndpointIndex, providerEndpointKey, providerRoutingRef } from './provider-identity'
 import { prefillClassFor, quirksFor, reasoningToggleableFor } from './quirks'
 import type { MessageContextRouteFacts } from './reasoning'
@@ -100,7 +101,11 @@ export function resolveEffectiveEndpointRouting(
   input: ResolveEffectiveEndpointRoutingInput,
 ): EffectiveEndpointRouting {
   const openRouter = input.profile.kind === 'openrouter' ? resolveOpenRouterEndpoints(input) : null
-  const selectedEndpoints = openRouter?.selectedEndpoints ?? Object.freeze([] as ModelEndpoint[])
+  const nanoGpt =
+    input.profile.kind === 'nanogpt'
+      ? resolveNanoGptEndpointSelection(input.settings, input.descriptor)
+      : null
+  const selectedEndpoints = openRouter?.selectedEndpoints ?? Object.freeze(nanoGpt?.selected ?? [])
   const capability =
     input.profile.kind === 'openrouter'
       ? (openRouter?.capability ?? null)
@@ -133,7 +138,11 @@ export function resolveEffectiveEndpointRouting(
     catalogCapability,
     selectedEndpoints,
     providerWire,
-    endpointAvailability: openRouter?.endpointAvailability ?? 'not-applicable',
+    endpointAvailability:
+      openRouter?.endpointAvailability ??
+      (nanoGpt?.blocked || (nanoGpt && input.providerWire?.zeroEligible)
+        ? 'filtered-empty'
+        : 'not-applicable'),
     prefillPlan: prefillPlanForRoute(input.profile, input.settings, route, requestCapability),
   })
   ROUTING_SOURCES.set(routing, { profile: input.profile, settings: input.settings })
@@ -418,6 +427,9 @@ function prefillSerializationForRoute(
   capability: EndpointPrefillCapability
   basis: 'transport' | 'endpoint-capability'
 }> | null {
+  if (profile.kind === 'nanogpt' && !capability?.prefill) {
+    return { capability: { kind: 'unsupported' }, basis: 'endpoint-capability' }
+  }
   if (capability?.prefill?.kind === 'unsupported') {
     return { capability: capability.prefill, basis: 'endpoint-capability' }
   }

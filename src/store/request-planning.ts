@@ -30,6 +30,7 @@ import {
   resolveAttachmentContextRefs,
 } from '../core/attachments/context'
 import { buildStoredOpenRouterAttachmentWire } from '../core/attachments/stored-openrouter'
+import { modelCatalogQueryForConnectionKind } from '../core/cache-keys'
 import { effectiveCapabilityFromDescriptor, validateChatSettings } from '../core/capabilities'
 import { sameChatSettings } from '../core/chat-metadata'
 import { applyContextCutoff } from '../core/context-cutoff'
@@ -52,6 +53,12 @@ import {
   tokenizerFromSettings,
   UNLIMITED_CONTEXT,
 } from '../core/prompt-size'
+import {
+  applyNanoGptRequestOptions,
+  nanoGptCatalogCapability,
+  nanoGptModelEntry,
+  nanoGptPrivateRouting,
+} from '../core/provider-defaults'
 import {
   type HostedToolProvider,
   hasEnabledHostedTools,
@@ -145,6 +152,12 @@ async function resolveRequestCapability(
   if (!modelId) return undefined
   if (profile.kind === 'openrouter') {
     return undefined
+  }
+  if (profile.kind === 'nanogpt') {
+    const live = await input.resources.readModels(modelCatalogQueryForConnectionKind(profile.kind))
+    const entry = nanoGptModelEntry(modelId, live ?? [])
+    if (entry?.nanogpt?.available === false) throw new Error('This NanoGPT model is unavailable.')
+    return entry ? nanoGptCatalogCapability(entry) : undefined
   }
   const bundled = resolveBundledCapability(profile, modelId)
   const liveModels = await input.resources.readModels(DIRECT_CAPABILITY_LOOKUP_QUERY)
@@ -962,10 +975,44 @@ async function buildAssistantRequestPlan(
     const hostedToolsProvider = hostedToolsProviderForConnection(input.connection, settings)
     const rewriteSlug = (slug: string) => rewriteCompatibleModelId(input.connection, slug)
     const openRouterAttachmentTransform =
-      input.connection.kind === 'openrouter'
+      input.connection.kind === 'openrouter' || input.connection.kind === 'nanogpt'
         ? await prepareOpenRouterAttachmentTransform(outboundPath, settings, input.resources)
         : {}
-    if (routing.transport === 'openrouter-video') {
+    if (
+      routing.transport === 'nanogpt-video' ||
+      routing.transport === 'nanogpt-image' ||
+      routing.transport === 'nanogpt-audio'
+    ) {
+      if (nanoGptPrivateRouting(settings))
+        throw new Error('NanoGPT media generation requires turning off Zero data retention.')
+      const prompt = videoPromptFromPath(outboundPath)
+      if (!prompt) throw new Error('Enter a prompt for NanoGPT media generation.')
+      wire =
+        routing.transport === 'nanogpt-audio'
+          ? {
+              model: settings.model,
+              input: prompt,
+              voice: input.capabilities?.speechVoice ?? 'alloy',
+              response_format: 'mp3',
+            }
+          : { model: settings.model, prompt }
+      if (routing.transport === 'nanogpt-image') {
+        const lastUser = outboundPath.filter((message) => message.role === 'user').at(-1)
+        const parts =
+          lastUser && openRouterAttachmentTransform.attachmentPartsByMessageId?.get(lastUser.id)
+        if (parts?.length) {
+          const images = parts.filter((part) => (part as { type: string }).type === 'image_url')
+          if (images.length !== parts.length)
+            throw new Error('NanoGPT image generation accepts only image references.')
+          wire.input_references = images
+        }
+      } else if (hasAttachmentContext) {
+        throw new Error('Attachments are unavailable for this NanoGPT generation route.')
+      }
+      requestedModel = settings.model
+      reasoningCarryForwardEvidence = sealedReasoningCarryForwardEvidence('none')
+      reasoningVisibilityEvidence = { kind: 'unavailable' }
+    } else if (routing.transport === 'openrouter-video') {
       const result = toOpenRouterVideoGeneration(settings, outboundPath, {
         ...(input.transform?.privacy ? { privacy: input.transform.privacy } : {}),
       })
@@ -978,6 +1025,10 @@ async function buildAssistantRequestPlan(
         privacy?: ChatCompletionsTransformOptions['privacy']
       } = {
         stream,
+        ...(input.connection.kind === 'nanogpt' &&
+        openRouterAttachmentTransform.attachmentPartsByMessageId
+          ? { attachmentPartsByMessageId: openRouterAttachmentTransform.attachmentPartsByMessageId }
+          : {}),
         prefillPlan: effectiveRouting.prefillPlan,
         rewriteSlug,
         reasoning: routing.reasoning,
@@ -1021,6 +1072,10 @@ async function buildAssistantRequestPlan(
     } else if (routing.transport === 'anthropic') {
       const transformOpts: AnthropicMessagesTransformOptions = {
         stream,
+        ...(input.connection.kind === 'nanogpt' &&
+        openRouterAttachmentTransform.attachmentPartsByMessageId
+          ? { attachmentPartsByMessageId: openRouterAttachmentTransform.attachmentPartsByMessageId }
+          : {}),
         prefillPlan: effectiveRouting.prefillPlan,
         rewriteSlug,
         reasoning: routing.reasoning,
@@ -1049,6 +1104,7 @@ async function buildAssistantRequestPlan(
         allowProviderRouting: input.connection.kind === 'openrouter',
         ...(hostedToolsProvider === 'openrouter' ? { hostedToolsProvider } : {}),
         ...openRouterAttachmentTransform,
+        ...(input.connection.kind === 'nanogpt' ? { nanoGpt: true } : {}),
         ...(input.capabilities ? { capabilities: input.capabilities } : {}),
         ...(input.transform ?? {}),
         reasoningCarryForwardByMessageId: contextProjection.reasoningCarryForwardByMessageId,
@@ -1061,6 +1117,20 @@ async function buildAssistantRequestPlan(
       )
       reasoningVisibilityEvidence = result.reasoningVisibilityEvidence
     }
+  }
+
+  if (
+    input.connection.kind === 'nanogpt' &&
+    routing.kind !== 'video-generation' &&
+    routing.kind !== 'image-generation' &&
+    routing.kind !== 'audio-generation'
+  ) {
+    applyNanoGptRequestOptions(
+      wire,
+      settings,
+      apiUsedForRoute(routing),
+      effectiveRouting.providerWire,
+    )
   }
 
   const attemptRouting = sealAssistantAttemptContract(

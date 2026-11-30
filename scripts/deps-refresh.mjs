@@ -6,7 +6,7 @@ import { currentRuntimeCapability } from './verification-dependency-image.mjs'
 const root = resolve(import.meta.dirname, '..')
 const checkOnly = process.argv.includes('--check')
 const REQUIRED_POLICY = Object.freeze({
-  minimumReleaseAge: '1440',
+  minimumReleaseAge: '4320',
   minimumReleaseAgeStrict: 'true',
   minimumReleaseAgeIgnoreMissingTime: 'false',
   trustPolicy: 'no-downgrade',

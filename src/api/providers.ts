@@ -9,7 +9,10 @@
 // `{ data: [{ id, object, created, owned_by }, ...] }`. No capability data;
 // the hooks layer merges with bundled capability tables.
 
+import { FULL_EFFORT } from '../core/quirks'
 import type {
+  ConnectionKind,
+  EffortLevel,
   EndpointsDescriptor,
   ModelEndpoint,
   ModelListEntry,
@@ -44,6 +47,155 @@ function asPositiveNumber(v: unknown): number | undefined {
 
 function asString(v: unknown): string | undefined {
   return typeof v === 'string' ? v : undefined
+}
+
+function asBoolean(v: unknown): boolean | undefined {
+  return typeof v === 'boolean' ? v : undefined
+}
+
+function asEfforts(v: unknown): EffortLevel[] | undefined {
+  const names = asStringArray(v)
+  return names && FULL_EFFORT.filter((effort) => names.includes(effort))
+}
+
+function nanoGptPricing(
+  value: unknown,
+  scale: 'million' | 'thousand',
+): NonNullable<ModelListEntry['pricing']> {
+  const raw = asRecord(value)
+  const rates: NonNullable<ModelListEntry['pricing']> = {}
+  const tokenScale = scale === 'million' ? 1_000_000 : 1_000
+  const prompt = asNumber(raw?.prompt ?? raw?.inputPer1kTokens)
+  const completion = asNumber(raw?.completion ?? raw?.outputPer1kTokens)
+  const cacheRead = asNumber(raw?.cacheReadInputPer1kTokens)
+  const cacheWrite = asNumber(raw?.cacheWriteInputPer1kTokens)
+  const cacheWriteLong = asNumber(raw?.cacheWriteInputPer1kTokens1h)
+  if (prompt !== undefined) rates.prompt = String(prompt / tokenScale)
+  if (completion !== undefined) rates.completion = String(completion / tokenScale)
+  if (cacheRead !== undefined) rates.input_cache_read = String(cacheRead / 1_000)
+  if (cacheWrite !== undefined) rates.input_cache_write = String(cacheWrite / 1_000)
+  if (cacheWriteLong !== undefined) rates.input_cache_write_1h = String(cacheWriteLong / 1_000)
+  return rates
+}
+
+function nanoGptParameters(features: Record<string, unknown>): string[] {
+  const parameters = ['temperature', 'top_p', 'max_tokens', 'stop']
+  if (
+    features.reasoning === true ||
+    features.reasoningAlwaysOn === true ||
+    features.reasoningEfforts
+  ) {
+    parameters.push('reasoning', 'include_reasoning')
+  }
+  if (features.tool_calling === true || features.toolCalling === true) {
+    parameters.push('tools', 'tool_choice')
+  }
+  if (features.parallel_tool_calls === true) parameters.push('parallel_tool_calls')
+  if (features.structured_output === true || features.structuredOutput === true) {
+    parameters.push('response_format', 'structured_outputs')
+  }
+  return parameters
+}
+
+function normalizeNanoGptEndpoint(raw: unknown): ModelEndpoint | null {
+  const row = asRecord(raw)
+  const provider = asString(row?.provider)
+  if (!row || !provider) return null
+  const features = asRecord(row.features) ?? {}
+  const privacy = asRecord(row.privacy)
+  const reasoningEfforts = asEfforts(features.reasoningEfforts ?? row.supportedReasoningEfforts)
+  const available = row.available === true
+  const maxInput = asPositiveNumber(row.maxInputTokens)
+  const maxOutput = asPositiveNumber(row.maxOutputTokens)
+  const imageSupport = asBoolean(features.imageInput)
+  const endpoint: ModelEndpoint = {
+    provider_name: provider,
+    provider_slug: provider,
+    context_length: maxInput ?? 0,
+    supported_parameters: nanoGptParameters({
+      ...features,
+      toolCalling: features.toolCalling ?? row.supportsTools,
+      reasoningEfforts,
+    }),
+    pricing: nanoGptPricing(
+      asRecord(row.effectivePricing)?.effective_price ?? row.pricing,
+      'thousand',
+    ),
+    ...(maxInput !== undefined ? { max_prompt_tokens: maxInput } : {}),
+    ...(maxOutput !== undefined ? { max_completion_tokens: maxOutput } : {}),
+    ...(imageSupport === undefined
+      ? {}
+      : { architecture: { input_modalities: imageSupport ? ['text', 'image'] : ['text'] } }),
+  }
+  const displayName = asString(row.displayName)
+  const quantization = asString(row.quantization)
+  const caching = asBoolean(features.promptCaching ?? row.supportsPromptCaching)
+  if (displayName) endpoint.provider_display_name = displayName
+  if (quantization) endpoint.quantization = quantization
+  if (caching !== undefined) endpoint.supports_implicit_caching = caching
+  endpoint.nanogpt = {
+    available,
+    ...(privacy
+      ? {
+          privacy: {
+            classification: asString(privacy.classification),
+            training: asBoolean(privacy.training),
+            retainsPrompts: asBoolean(privacy.retainsPrompts),
+          },
+        }
+      : {}),
+    region: asString(asRecord(row.region)?.label),
+    tps: asNumber(row.tps),
+    ttftMs: asNumber(row.ttftMs),
+    uptimePct: asNumber(asRecord(row.uptime)?.uptimePct),
+    reasoningEfforts,
+    reasoningAlwaysOn: asBoolean(features.reasoningAlwaysOn),
+  }
+  return endpoint
+}
+
+function normalizeNanoGptEndpoints(raw: unknown): EndpointsDescriptor | null {
+  const root = asRecord(raw)
+  const modelId = asString(root?.canonicalId)
+  const supportsProviderSelection = asBoolean(root?.supportsProviderSelection)
+  if (!root || !modelId || supportsProviderSelection === undefined) return null
+  const rows = supportsProviderSelection ? root.providers : root.providerDetails
+  const endpoints = Array.isArray(rows)
+    ? rows.map(normalizeNanoGptEndpoint).filter((row) => row !== null)
+    : []
+  const name = asString(root.displayName)
+  const autoPricing = asRecord(root.autoPricing)
+  const pricing = nanoGptPricing(
+    asRecord(root.defaultEffectivePricing)?.effective_price ??
+      root.defaultPrice ??
+      autoPricing?.anonymized,
+    'thousand',
+  )
+  const zdrPricing = nanoGptPricing(autoPricing?.zdr, 'thousand')
+  const anonymizedPricing = nanoGptPricing(autoPricing?.anonymized, 'thousand')
+  const tps = asNumber(root.autoTps)
+  const ttftMs = asNumber(root.autoTtftMs)
+  const auto =
+    endpoints.length ||
+    Object.keys(pricing).length ||
+    Object.keys(zdrPricing).length ||
+    Object.keys(anonymizedPricing).length ||
+    tps !== undefined ||
+    ttftMs !== undefined
+      ? {
+          pricing,
+          ...(Object.keys(zdrPricing).length ? { zdrPricing } : {}),
+          ...(Object.keys(anonymizedPricing).length ? { anonymizedPricing } : {}),
+          ...(tps === undefined ? {} : { tps }),
+          ...(ttftMs === undefined ? {} : { ttftMs }),
+        }
+      : undefined
+  return {
+    modelId,
+    ...(name ? { name } : {}),
+    endpoints,
+    nanogpt: { supportsProviderSelection, ...(auto ? { auto } : {}) },
+  }
 }
 
 function normalizePricing(v: unknown): Record<string, string | undefined> | undefined {
@@ -144,7 +296,11 @@ export function normalizeEndpoint(raw: unknown): ModelEndpoint | null {
 
 // Normalize an /endpoints response. OpenRouter wraps the payload in `data`;
 // some compatible gateways skip the envelope.
-export function normalizeEndpointsResponse(raw: unknown): EndpointsDescriptor | null {
+export function normalizeEndpointsResponse(
+  raw: unknown,
+  kind?: ConnectionKind,
+): EndpointsDescriptor | null {
+  if (kind === 'nanogpt') return normalizeNanoGptEndpoints(raw)
   let root = asRecord(raw)
   if (!root) return null
   const dataField = asRecord(root.data)
@@ -175,7 +331,7 @@ export function normalizeEndpointsResponse(raw: unknown): EndpointsDescriptor | 
 // OpenRouter rows include capability data; OpenAI-compat rows include just
 // `{ id, object, created, owned_by }` which leaves capability fields empty —
 // callers merge with bundled capability tables.
-export function normalizeModelsResponse(raw: unknown): ModelListEntry[] {
+export function normalizeModelsResponse(raw: unknown, kind?: ConnectionKind): ModelListEntry[] {
   const root = asRecord(raw)
   if (!root) return []
   const data = root.data
@@ -220,7 +376,10 @@ export function normalizeModelsResponse(raw: unknown): ModelListEntry[] {
       if (tok) normalized.tokenizer = tok
       if (Object.keys(normalized).length > 0) entry.architecture = normalized
     }
-    const pricing = normalizePricing(obj.pricing)
+    const pricing =
+      kind === 'nanogpt'
+        ? nanoGptPricing(asRecord(obj.effective_pricing)?.effective_price ?? obj.pricing, 'million')
+        : normalizePricing(obj.pricing)
     if (pricing) entry.pricing = pricing
     const tp = asRecord(obj.top_provider)
     if (tp) entry.topProvider = tp
@@ -228,6 +387,27 @@ export function normalizeModelsResponse(raw: unknown): ModelListEntry[] {
     if (prl) entry.perRequestLimits = prl
     const sp = asStringArray(obj.supported_parameters)
     if (sp) entry.supportedParameters = sp
+    if (kind === 'nanogpt') {
+      const features = asRecord(obj.capabilities) ?? {}
+      if (features.pdf_upload === true && !entry.architecture?.inputModalities?.includes('file')) {
+        entry.architecture = {
+          ...entry.architecture,
+          inputModalities: [...(entry.architecture?.inputModalities ?? ['text']), 'file'],
+        }
+      }
+      const serviceTiers = asStringArray(obj.supported_service_tiers)
+      entry.supportedParameters = nanoGptParameters(features)
+      if (serviceTiers?.length) entry.supportedParameters.push('service_tier')
+      entry.nanogpt = {
+        aliases: asStringArray(obj.aliases) ?? [],
+        available: obj.available !== false,
+        maxOutputTokens: asPositiveNumber(obj.max_output_tokens),
+        reasoningEfforts: asEfforts(obj.reasoning_efforts),
+        serviceTiers,
+        subscriptionIncluded: asBoolean(asRecord(obj.subscription)?.included),
+        speechVoice: asStringArray(asRecord(obj.supported_parameters)?.voices)?.[0],
+      }
+    }
     const dp = asRecord(obj.default_parameters)
     if (dp) {
       const numericDefaults: Record<string, number> = {}

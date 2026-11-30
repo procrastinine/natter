@@ -86,6 +86,7 @@ const IMPLEMENTED_INTERACTION_AREAS = [
       'ui/chat/Message.tsx',
       'ui/chat/MessageActions.tsx',
       'ui/chat/MessageContent.tsx',
+      'ui/chat/MessageInfo.tsx',
       'ui/chat/MessageList.tsx',
       'ui/chat/ReasoningBlock.tsx',
       'ui/chat/ToolEvidenceBlock.tsx',
@@ -211,6 +212,7 @@ const SOURCE_BEHAVIOR_TESTS = {
   'ui/chat/Message.tsx': ['unit/message-header.test.tsx', 'e2e/reasoning-ui.spec.ts'],
   'ui/chat/MessageActions.tsx': ['unit/message-actions.test.tsx'],
   'ui/chat/MessageContent.tsx': ['unit/message-content.test.tsx'],
+  'ui/chat/MessageInfo.tsx': ['unit/message-header.test.tsx'],
   'ui/chat/MessageList.tsx': [
     'unit/message-list-performance.test.tsx',
     'unit/message-list-prepend-anchor.test.tsx',

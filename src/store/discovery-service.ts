@@ -87,7 +87,7 @@ export class DiscoveryPublicationRejectedError extends Error {
   }
 }
 
-async function resolveModelsDiscovery(
+export async function resolveModelsDiscovery(
   profile: ConnectionProfile,
   query: ModelsQuery,
   options: DiscoveryRefreshOptions<CachedModelsRow> = {},

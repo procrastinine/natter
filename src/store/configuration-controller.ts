@@ -492,7 +492,7 @@ export interface ConfigurationController {
   refreshModelCatalogDiscovery(profileId: ProfileId): void
   refreshModelRoutingDiscovery(profileId: ProfileId, modelId: string): void
   rememberSeed(seed: ActiveConfigurationSeed): void
-  rememberProfile(profileId: ProfileId | null): void
+  rememberProfile(profileId: ProfileId | null, options?: { useDefaultPreset?: boolean }): void
   setSidebarCollapsed(collapsed: boolean): void
   setComposerHeight(variant: 'fixed' | 'normal' | 'focus', height: number | null): void
   openEditSession(input: ConfigurationEditSessionInput): ConfigurationEditSession
@@ -1085,18 +1085,21 @@ class TabConfigurationController implements ConfigurationController {
     })
   }
 
-  rememberProfile(profileId: ProfileId | null): void {
-    if (!this.replaceRememberedProfile(profileId)) return
+  rememberProfile(profileId: ProfileId | null, options?: { useDefaultPreset?: boolean }): void {
+    if (!this.replaceRememberedProfile(profileId, options?.useDefaultPreset)) return
     this.withPublicationBatch(() => {
       this.reconcileActiveFrameFromCurrentState()
       this.publish()
     })
   }
 
-  private replaceRememberedProfile(profileId: ProfileId | null): boolean {
+  private replaceRememberedProfile(profileId: ProfileId | null, useDefaultPreset = false): boolean {
     if (!profileId) {
       if (this.seedState.kind === 'resolved' && sameSeed(this.seed, EMPTY_SEED)) return false
       this.seedState = resolvedConfigurationSeedState(EMPTY_SEED)
+    } else if (useDefaultPreset) {
+      if (this.seed.profileId === profileId) return false
+      this.seedState = workspaceDefaultConfigurationSeedState(profileId)
     } else {
       const settings = this.seed.settings
         ? structuredClone(this.seed.settings)
@@ -1111,7 +1114,7 @@ class TabConfigurationController implements ConfigurationController {
     this.seedRevision += 1
     this.intentRevision += 1
     this.intentClaimRevision += 1
-    this.persistSeed()
+    if (this.seedState.kind === 'resolved') this.persistSeed()
     return true
   }
 
@@ -3155,8 +3158,10 @@ function configurationSelectionQueryTarget(
 
 function workspaceDefaultConfigurationSeed(
   projection?: ConfigurationActiveSelectionProjection,
+  requestedProfileId?: ProfileId,
 ): ActiveConfigurationSeed & { readonly settings: ChatSettings } {
-  const profileId = projection?.profile?.id ?? projection?.preset?.connectionProfileId ?? null
+  const profileId =
+    projection?.profile?.id ?? projection?.preset?.connectionProfileId ?? requestedProfileId ?? null
   if (projection?.preset) {
     return freezeSeed({
       profileId,
@@ -3187,8 +3192,13 @@ function resolvedConfigurationSeedState(
   return Object.freeze({ kind: 'resolved', value })
 }
 
-function workspaceDefaultConfigurationSeedState(): ActiveConfigurationSeedState {
-  return Object.freeze({ kind: 'workspace-default', value: workspaceDefaultConfigurationSeed() })
+function workspaceDefaultConfigurationSeedState(
+  profileId?: ProfileId,
+): ActiveConfigurationSeedState {
+  return Object.freeze({
+    kind: 'workspace-default',
+    value: workspaceDefaultConfigurationSeed(undefined, profileId),
+  })
 }
 
 function activeModelTargetFromSelection(

@@ -508,6 +508,8 @@ function annotationSourceForApi(apiUsed: GenerationMeta['apiUsed'] | undefined) 
     case undefined:
     case 'completion':
     case 'video-generation':
+    case 'image-generation':
+    case 'audio-generation':
       return 'imported' as const
   }
 }

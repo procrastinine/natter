@@ -19,6 +19,7 @@ export type ReasoningOriginDialectV2 =
 export type ReasoningProducerBridgeV2 =
   | 'inline'
   | 'openrouter'
+  | 'nanogpt'
   | 'openai-direct'
   | 'azure-openai'
   | 'anthropic-direct'

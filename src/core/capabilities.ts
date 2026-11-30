@@ -239,7 +239,7 @@ export function effectiveCapabilityFromDescriptor(
   applyParameterQuirks(supportedParameters, q)
   const cap: EffectiveCapability = {
     supportedParameters,
-    allowedEffort: allowedEffortFor(modelId),
+    allowedEffort: descriptor.reasoningEfforts ?? allowedEffortFor(modelId),
     allowedVerbosity: allowedVerbosityFor(modelId),
     inputModalities,
     outputModalities,

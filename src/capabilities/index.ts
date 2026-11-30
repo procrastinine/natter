@@ -24,6 +24,7 @@ function tableFor(kind: ConnectionKind): CapabilityTable | null {
     case 'google':
       return GOOGLE_CAPABILITIES
     case 'openrouter':
+    case 'nanogpt':
     case 'llama-server':
     case 'custom':
       return null

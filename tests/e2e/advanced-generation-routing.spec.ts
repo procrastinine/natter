@@ -1735,8 +1735,11 @@ async function switchConnectionThroughGui(page: Page, profileName: string): Prom
       await expect(page.locator('[data-ui="connection-name"]')).toContainText(profileName)
       return
     }
-    if (!labels.includes('Earlier connections…')) break
-    await choosePageControl('Earlier connections…')
+    const previous = page.getByRole('button', { name: 'Previous profile page' })
+    if (!(await previous.isVisible())) break
+    const before = JSON.stringify(labels)
+    await previous.click()
+    await expect.poll(async () => JSON.stringify(await optionLabels())).not.toBe(before)
   }
   for (let pageIndex = 0; pageIndex < 50; pageIndex += 1) {
     const labels = await optionLabels()

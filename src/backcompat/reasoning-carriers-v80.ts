@@ -87,6 +87,8 @@ export interface LegacyReasoningGenerationIdentity {
     | 'anthropic-messages'
     | 'completion'
     | 'video-generation'
+    | 'image-generation'
+    | 'audio-generation'
     | undefined
   model?: string | undefined
   requestedModel?: string | undefined

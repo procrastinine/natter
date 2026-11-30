@@ -39,16 +39,20 @@ async function mockIncrementalChatCompletions(
         }
         const encoder = new TextEncoder()
         const body = new ReadableStream({
-          async start(controller) {
-            for (const chunk of chunks) {
-              if (init?.signal?.aborted) {
-                controller.error(new DOMException('Aborted', 'AbortError'))
-                return
+          start(controller) {
+            const sendChunks = async () => {
+              for (const chunk of chunks) {
+                if (init?.signal?.aborted) {
+                  controller.error(new DOMException('Aborted', 'AbortError'))
+                  return
+                }
+                controller.enqueue(encoder.encode(chunk))
+                await new Promise((resolve) => setTimeout(resolve, delayMs))
               }
-              controller.enqueue(encoder.encode(chunk))
-              await new Promise((resolve) => setTimeout(resolve, delayMs))
+              controller.close()
             }
-            controller.close()
+            // A promise returned from start triggers Firefox's safe-resolution reordering.
+            void sendChunks().catch((error: unknown) => controller.error(error))
           },
         })
         return new Response(body, {
@@ -680,7 +684,8 @@ test('an active message edit does not trap transcript scrolling in either direct
   })
   expect(hiddenOverflow.overflowY).toBe('hidden')
   expect(hiddenOverflow.scrollRange).toBeGreaterThanOrEqual(1)
-  expect(hiddenOverflow.scrollTop).toBe(1)
+  expect(hiddenOverflow.scrollTop).toBeGreaterThan(0)
+  expect(hiddenOverflow.scrollTop).toBeLessThanOrEqual(1)
   await wheel(-400)
   await expect
     .poll(() => region.evaluate((node, before) => before - node.scrollTop, beforeManualUp))

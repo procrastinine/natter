@@ -208,14 +208,14 @@ test('background New chat startup preserves the source tab and the first foregro
   await expect(page.locator('[data-ui="chat-row"]')).toHaveCount(2)
   const sourceHash = await page.evaluate(() => window.location.hash)
   const newChatHref = await page.locator('[data-role="new-chat"]').getAttribute('href')
-  expect(newChatHref).toBe('#/new')
+  expect(newChatHref).toMatch(/^#\/new\?connection=[^&]+$/u)
 
   const popup = await context.newPage()
   await page.bringToFront()
   await popup.goto(new URL(newChatHref ?? '', page.url()).toString())
   try {
     expect(await page.evaluate(() => window.location.hash)).toBe(sourceHash)
-    await expect(popup).toHaveURL(/#\/new$/)
+    await expect(popup).toHaveURL(/#\/new\?connection=[^&]+$/u)
     await popup.bringToFront()
     try {
       await expect(popup.locator('[data-ui="chat-title-label"]')).toHaveText('New chat')
@@ -286,7 +286,7 @@ test('background New chat startup preserves the source tab and the first foregro
     expect(gesture.outcomeAt).not.toBeNull()
     const report = await uiJourney.finish(popup, 'background-new-chat-first-gesture')
     expect(report.violations).toEqual([])
-    await expect(popup).toHaveURL(/#\/new$/)
+    await expect(popup).toHaveURL(/#\/new\?connection=[^&]+$/u)
     await expect(popup.locator('[data-ui="chat-row"]')).toHaveCount(2)
     expect(await page.evaluate(() => window.location.hash)).toBe(sourceHash)
     await expect(page.locator('[data-ui="chat-row"]')).toHaveCount(2)

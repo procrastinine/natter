@@ -72,26 +72,48 @@ export function chatCompletions(
         'chatCompletions: request body must have stream:true — use chatCompletionsOnce for non-streaming',
       )
     }
-    return consumeChatCompletions(dispatch(ctx, request, opts), opts.signal)
+    return consumeChatCompletions(
+      dispatch(ctx, request, opts),
+      opts.signal,
+      ctx.profile.kind === 'nanogpt',
+    )
   })
 }
 
 function consumeChatCompletions(
   dispatched: Promise<ProviderDispatchResult>,
   signal: AbortSignal | undefined,
+  nanoGpt: boolean,
 ): AsyncGenerator<ChatStreamChunk, void, unknown> {
   return consumeProviderStream<ChatCompletionChunkWire, ChatCompletionResultWire, ChatStreamChunk>({
     adapter: 'chat-completions',
     dispatched,
     ...(signal ? { signal } : {}),
-    generationId: (response) => response.headers.get('x-generation-id') ?? undefined,
+    generationId: (response) =>
+      response.headers.get(nanoGpt ? 'x-request-id' : 'x-generation-id') ?? undefined,
+    ...(nanoGpt
+      ? {
+          headChunk: (generationId: string) => ({
+            type: 'delta' as const,
+            chunk: {},
+            generationId,
+          }),
+        }
+      : {}),
     validateBuffered: validateChatCompletionResult,
     validateFrame: validateChatCompletionChunk,
-    bufferedChunk: (result, generationId) =>
-      generationId
-        ? { type: 'buffered_result', result, generationId }
-        : { type: 'buffered_result', result },
+    bufferedChunk: (result, generationId) => {
+      if (nanoGpt) normalizeNanoGptCacheUsage(result)
+      const id = (nanoGpt ? nanoGptRequestId(result) : undefined) ?? generationId
+      return id
+        ? { type: 'buffered_result', result, generationId: id }
+        : { type: 'buffered_result', result }
+    },
     frameChunk: (parsed, generationId) => {
+      if (nanoGpt) {
+        normalizeNanoGptCacheUsage(parsed)
+        generationId = nanoGptRequestId(parsed) ?? generationId
+      }
       if (generationId && parsed.id === undefined) parsed.id = generationId
       return generationId
         ? { type: 'delta', chunk: parsed, generationId }
@@ -101,6 +123,26 @@ function consumeChatCompletions(
     keepaliveChunk: (comment) => ({ type: 'keepalive', comment }),
     doneChunk: () => ({ type: 'transport_terminal', evidence: 'done-sentinel' }),
   })
+}
+
+function normalizeNanoGptCacheUsage(result: ChatCompletionChunkWire | ChatCompletionResultWire) {
+  const usage = result.usage
+  const cacheRead = usage?.cache_read_input_tokens
+  if (usage && typeof cacheRead === 'number') {
+    const details = usage.prompt_tokens_details
+    usage.prompt_tokens_details = {
+      ...(details && typeof details === 'object' ? details : {}),
+      cached_tokens: cacheRead,
+    }
+  }
+}
+
+function nanoGptRequestId(
+  result: ChatCompletionChunkWire | ChatCompletionResultWire,
+): string | undefined {
+  const pricing = result.x_nanogpt_pricing
+  const id = (pricing as { requestId?: unknown } | undefined)?.requestId
+  return typeof id === 'string' ? id : undefined
 }
 
 export function chatCompletionsOnce(

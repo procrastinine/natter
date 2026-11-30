@@ -24,6 +24,7 @@ import {
   type PrivacyFilterResult,
   type WireProviderPrivacy,
 } from '../core/privacy-filter'
+import { resolveNanoGptEndpointSelection } from '../core/provider-defaults'
 import { providerRoutingRef } from '../core/provider-identity'
 import type { Chat, ConnectionProfile, DataPolicy, EndpointsDescriptor } from '../core/types'
 import { errorFromUnknown } from '../lib/error'
@@ -87,6 +88,16 @@ export async function resolvePrivacyFactsForSend(
   input: ResolvePrivacyForSendInput,
 ): Promise<ResolvedPrivacyFacts> {
   const { chat, profile } = input
+  if (profile.kind === 'nanogpt' && chat.settings.model) {
+    if (chat.settings.model.toLowerCase().startsWith('private/')) {
+      throw new Error('NanoGPT Private Mode requires an attested encrypted connection.')
+    }
+    const descriptor = await input.resources.resolveEndpoints(chat.settings.model, {
+      refresh: false,
+      ...(input.signal ? { signal: input.signal } : {}),
+    })
+    return { descriptor, policies: {}, offlineFallback: false }
+  }
   if (profile.kind !== 'openrouter' || !chat.settings.model) {
     return { descriptor: null, policies: {}, offlineFallback: false }
   }
@@ -123,6 +134,27 @@ export function buildPrivacyForSendResult(input: {
   capacityExcludedProviders?: readonly string[]
 }): ResolvePrivacyForSendResult {
   const { chat, profile, facts } = input
+  if (profile.kind === 'nanogpt' && chat.settings.model) {
+    const selection = resolveNanoGptEndpointSelection(
+      chat.settings,
+      facts.descriptor,
+      input.neededTokens,
+      input.capacityExcludedProviders,
+    )
+    return {
+      wire: {
+        ...(selection.privateRouting ? { zdr: true } : {}),
+        ...(selection.requested?.length
+          ? { order: selection.requested, only: selection.requested }
+          : {}),
+        zeroEligible: selection.blocked,
+      },
+      filter: null,
+      descriptor: facts.descriptor,
+      applicable: true,
+      contextIgnoredProviders: [],
+    }
+  }
   if (profile.kind !== 'openrouter' || !chat.settings.model) {
     return {
       wire: null,

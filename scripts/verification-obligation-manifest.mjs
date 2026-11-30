@@ -20,6 +20,10 @@ const CONVERSATION_VIEWPORT_BROWSER_FILES = Object.freeze([
 ])
 
 const EXPLICIT_VERIFICATION_PROOFS = Object.freeze([
+  proof('dependency-update-policy', 'unit', {
+    runner: 'vitest',
+    files: ['tests/unit/telemetry-audit.test.ts'],
+  }),
   proof('workspace-runtime-resources', 'unit', {
     runner: 'vitest',
     files: ['tests/unit/workspace-runtime-resource-manifest.test.ts'],
@@ -275,6 +279,12 @@ export const VERIFICATION_STATIC_PROOF_IDS = Object.freeze(
 )
 
 export const VERIFICATION_OBLIGATIONS = Object.freeze([
+  obligation(
+    'dependency-update-policy',
+    ['renovate.json', 'scripts/deps-refresh.mjs'],
+    ['dependency-update-policy'],
+    'covered',
+  ),
   Object.freeze({
     ...obligation(
       'production-static-contracts',

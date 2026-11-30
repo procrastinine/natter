@@ -500,7 +500,7 @@ describe('focused interaction surfaces', () => {
         }}
       />,
     )
-    const select = screen.getByRole('combobox', { name: /Direct endpoint assistant prefill/u })
+    const select = screen.getByRole('combobox', { name: /Assistant prefill format/u })
 
     fireEvent.change(select, { target: { value: 'assistant-tail:partial' } })
 

@@ -444,7 +444,9 @@ describe('Composer', () => {
     )
     Object.defineProperty(HTMLTextAreaElement.prototype, 'scrollHeight', {
       configurable: true,
-      get: () => 48,
+      get(this: HTMLTextAreaElement) {
+        return Number.parseFloat(this.style.minHeight) + 1
+      },
     })
     try {
       render(<Composer autoSize onSubmit={() => started()} />)

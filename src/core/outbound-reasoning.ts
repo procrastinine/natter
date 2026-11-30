@@ -105,6 +105,9 @@ export function outboundReasoningRouteForAssistantRoute(
   switch (route.transport) {
     case 'openai-text':
     case 'openrouter-video':
+    case 'nanogpt-video':
+    case 'nanogpt-image':
+    case 'nanogpt-audio':
       return Object.freeze({ kind: 'text', contract: route.reasoning })
     case 'openai-chat':
       return Object.freeze({ kind: 'chat', contract: route.reasoning })

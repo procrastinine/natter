@@ -59,6 +59,9 @@ export type ApiRoute =
   | { kind: 'gemini-generate'; transport: 'gemini-native'; reason: string }
   | { kind: 'anthropic-messages'; transport: 'anthropic'; reason: string }
   | { kind: 'video-generation'; transport: 'openrouter-video'; reason: string }
+  | { kind: 'video-generation'; transport: 'nanogpt-video'; reason: string }
+  | { kind: 'image-generation'; transport: 'nanogpt-image'; reason: string }
+  | { kind: 'audio-generation'; transport: 'nanogpt-audio'; reason: string }
 
 type ReasoningContractFor<
   Target extends KnownReasoningFormat | null,
@@ -76,7 +79,17 @@ export type ResponsesReasoningContract =
   | ReasoningContractFor<OpenAiReasoningFormat, 'responses-items', 'openai-responses'>
 
 export type AssistantRouteContract =
-  | (Extract<ApiRoute, { transport: 'openai-text' | 'openrouter-video' }> & {
+  | (Extract<
+      ApiRoute,
+      {
+        transport:
+          | 'openai-text'
+          | 'openrouter-video'
+          | 'nanogpt-video'
+          | 'nanogpt-audio'
+          | 'nanogpt-image'
+      }
+    > & {
       readonly reasoning: ReasoningContractFor<null, 'plaintext-only', 'inline'>
       readonly providerOutput: Extract<AttemptProviderOutputContract, { captureDialect: null }>
     })
@@ -167,7 +180,12 @@ export function apiUsedForRoute(route: ApiRoute): NonNullable<GenerationMeta['ap
   if (route.kind === 'responses') return 'responses'
   if (route.kind === 'gemini-generate') return 'gemini-native'
   if (route.kind === 'anthropic-messages') return 'anthropic-messages'
-  if (route.kind === 'video-generation') return 'video-generation'
+  if (
+    route.kind === 'video-generation' ||
+    route.kind === 'image-generation' ||
+    route.kind === 'audio-generation'
+  )
+    return route.kind
   return 'chat'
 }
 
@@ -202,7 +220,12 @@ export function resolveAssistantRouteContract(
     settings.protocol === 'text' && profile.kind === 'llama-server'
       ? openAiText('llama-server text protocol')
       : chooseApi(profile, settings, contextFacts, caps, policy, responsesReasoning)
-  if (route.transport === 'openai-text' || route.transport === 'openrouter-video') {
+  if (
+    route.transport === 'openai-text' ||
+    route.kind === 'video-generation' ||
+    route.kind === 'image-generation' ||
+    route.kind === 'audio-generation'
+  ) {
     return Object.freeze({
       ...route,
       reasoning: reasoningContractForTarget(policy, null, 'plaintext-only', 'inline', 'inline', {
@@ -234,7 +257,7 @@ export function resolveAssistantRouteContract(
         'anthropic-claude-v1',
         'anthropic-blocks',
         'anthropic-messages',
-        'anthropic-direct',
+        profile.kind === 'nanogpt' ? 'nanogpt' : 'anthropic-direct',
         reasoningVisibilityPolicyFromQuirks(caps.quirks),
       ),
       providerOutput: ANTHROPIC_PROVIDER_OUTPUT_CONTRACT,
@@ -331,6 +354,7 @@ function reasoningContractForTarget<
 
 function producerBridgeForProfile(profile: ConnectionProfile): ReasoningProducerBridge {
   if (profile.kind === 'openrouter') return 'openrouter'
+  if (profile.kind === 'nanogpt') return 'nanogpt'
   if (profile.kind === 'google') return 'google-direct'
   if (profile.kind === 'anthropic') return 'anthropic-direct'
   if (isAzureOpenAiConnection(profile)) return 'azure-openai'
@@ -372,6 +396,30 @@ export function chooseApi(
 ): ApiRoute {
   const pin: ApiVariant = settings.api
   const support = responsesSupportFor(settings.model)
+
+  if (profile.kind === 'nanogpt') {
+    if (caps.outputModalities?.has('video'))
+      return {
+        kind: 'video-generation',
+        transport: 'nanogpt-video',
+        reason: 'NanoGPT video generation',
+      }
+    if (caps.outputModalities?.has('image'))
+      return {
+        kind: 'image-generation',
+        transport: 'nanogpt-image',
+        reason: 'NanoGPT image generation',
+      }
+    if (caps.outputModalities?.has('audio'))
+      return {
+        kind: 'audio-generation',
+        transport: 'nanogpt-audio',
+        reason: 'NanoGPT speech generation',
+      }
+    if (pin === 'responses') return openAiResponses('NanoGPT Responses')
+    if (pin === 'anthropic-messages') return anthropicMessages('NanoGPT Messages')
+    return openAiChat('NanoGPT Chat Completions')
+  }
 
   if (profile.kind === 'openrouter' && caps.outputModalities?.has('video')) {
     return openRouterVideo('video output uses OpenRouter Video Generation API')
@@ -464,6 +512,7 @@ export function chooseApi(
 function canRunResponses(profile: ConnectionProfile): boolean {
   return (
     profile.kind === 'openrouter' ||
+    profile.kind === 'nanogpt' ||
     profile.kind === 'openai-compatible' ||
     profile.kind === 'custom'
   )

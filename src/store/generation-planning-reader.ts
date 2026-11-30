@@ -23,7 +23,7 @@ import {
   resolvePrivacyDiscovery,
   staleDiscoveryRow,
 } from './discovery-service'
-import { capturedEndpointsRowIsFresh, capturedPrivacyRowIsFresh } from './generation-admission'
+import { capturedPrivacyRowIsFresh } from './generation-admission'
 import type {
   AttachmentBundle,
   AttachmentDispatchBundle,
@@ -99,12 +99,10 @@ export class GenerationPlanningReader implements AssistantPlanningResources {
     options: { refresh?: boolean; signal?: AbortSignal },
   ): Promise<EndpointsDescriptor | null> {
     const captured = this.snapshot.discovery.endpoints
-    if (options.refresh === false) {
-      return captured ? normalizeEndpointsResponse(captured.payload) : null
+    if (captured) {
+      return normalizeEndpointsResponse(captured.payload, this.snapshot.profile.kind)
     }
-    if (capturedEndpointsRowIsFresh(captured)) {
-      return normalizeEndpointsResponse(captured.payload)
-    }
+    if (options.refresh === false) return null
     try {
       const row = await resolveEndpointsDiscovery(this.snapshot.profile, modelId, {
         authority: this.authority,
@@ -114,10 +112,10 @@ export class GenerationPlanningReader implements AssistantPlanningResources {
         timeoutMs: 15_000,
         ...(options.signal ? { signal: options.signal } : {}),
       })
-      return normalizeEndpointsResponse(row.payload)
+      return normalizeEndpointsResponse(row.payload, this.snapshot.profile.kind)
     } catch (error) {
       const stale = staleDiscoveryRow<CachedEndpointsRow>(error)
-      if (stale) return normalizeEndpointsResponse(stale.payload)
+      if (stale) return normalizeEndpointsResponse(stale.payload, this.snapshot.profile.kind)
       throw error
     }
   }

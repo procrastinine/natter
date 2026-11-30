@@ -400,13 +400,21 @@ export function ChatModelPanel({
     async (modelId: string) => {
       if (chat.settings.model === modelId) return
       try {
-        await configurationApplication.patchChatSettings(chat.id, { model: modelId })
+        if (profile?.kind === 'nanogpt' && chat.settings.nanogpt) {
+          await configurationApplication.patchChatSettingsFields(chat.id, [
+            { path: ['model'], value: modelId },
+            { path: ['nanogpt', 'privateRouting'], value: undefined },
+            { path: ['nanogpt', 'routing'], value: undefined },
+          ])
+        } else {
+          await configurationApplication.patchChatSettings(chat.id, { model: modelId })
+        }
       } catch (error) {
         console.error('Failed to select model', error)
         pushToast({ level: 'danger', text: 'Could not select that model. Try again.' })
       }
     },
-    [chat, pushToast],
+    [chat, profile?.kind, pushToast],
   )
 
   const handleModelPickForPreset = useCallback(
@@ -533,7 +541,8 @@ export function ChatModelPanel({
             {profile && isOpenAiDirectProfile(profile) ? (
               <OpenAiResponsesStoreSection chat={chat} />
             ) : null}
-            {privacyPresentationIsOpenRouter ? (
+            {privacyPresentationIsOpenRouter ||
+            routing.privacyPresentation.profile?.kind === 'nanogpt' ? (
               <ProviderPicker chat={chat} routing={routing} neededTokens={providerNeededTokens} />
             ) : null}
             {presentationProfile?.kind === 'llama-server' ? (

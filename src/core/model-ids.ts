@@ -8,9 +8,11 @@
 
 import crosswalkJson from '../capabilities/provider_model_crosswalk.json'
 import tokenizerFamiliesJson from '../capabilities/tokenizer_families.json'
+import type { ConnectionKind } from './types'
 
 interface ProviderModelCrosswalkRow {
   openrouter: string[]
+  nanogpt?: string[]
   openai: string[]
   anthropic: string[]
   google: string[]
@@ -394,4 +396,30 @@ export function tokenCalibrationKeyForStoredRecordKey(
     return tokenCalibrationKey(`${parts.provider}/${slug}`, parts.provider)
   }
   return tokenCalibrationKey(storedKey, providerHint)
+}
+
+export function reviewedModelIdsForSwitch(
+  source: string,
+  sourceKind: ConnectionKind,
+  destinationKind: ConnectionKind,
+): readonly string[] {
+  const sourceProvider = crosswalkProviderForSwitch(sourceKind)
+  const destination = crosswalkProviderForSwitch(destinationKind)
+  if (!sourceProvider || !destination) return []
+  const sourceId = sourceKind === 'google' ? source.replace(/^models\//u, '') : source
+  const matches = CROSSWALK_ROWS.filter(
+    (row) =>
+      row[sourceProvider]?.includes(sourceId) ||
+      (sourceProvider === 'nanogpt' && row.openrouter.includes(sourceId)),
+  )
+  if (matches.length !== 1) return []
+  const row = matches[0]
+  if (!row) return []
+  return destination === 'nanogpt' ? [...(row.nanogpt ?? []), ...row.openrouter] : row[destination]
+}
+
+function crosswalkProviderForSwitch(kind: ConnectionKind): keyof ProviderModelCrosswalkRow | null {
+  if (kind === 'openai-compatible') return 'openai'
+  if (kind === 'custom' || kind === 'llama-server') return null
+  return kind
 }

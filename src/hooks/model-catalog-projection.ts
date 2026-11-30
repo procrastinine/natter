@@ -2,6 +2,7 @@ import { readCachedPrivacyPayload } from '../api/privacy-scrape'
 import { normalizeEndpointsResponse, normalizeModelsResponse } from '../api/providers'
 import { listBundledEntries, resolveBundledCapability } from '../capabilities'
 import type { EffectiveCapability } from '../core/capabilities'
+import { isRouterKind } from '../core/connection-defaults'
 import {
   type EffectiveEndpointRouting,
   resolveEffectiveEndpointRouting,
@@ -18,6 +19,7 @@ import {
   type PrivacyFilterResult,
   type WireProviderPrivacy,
 } from '../core/privacy-filter'
+import { nanoGptCatalogCapability, nanoGptModelEntry } from '../core/provider-defaults'
 import { EMPTY_MESSAGE_CONTEXT_ROUTE_FACTS } from '../core/reasoning'
 import type {
   CapabilityDescriptor,
@@ -60,13 +62,23 @@ export function projectModelCatalog(input: {
 }): ModelCatalogProjection {
   const { settings, profile, payloads } = input
   const modelId = settings?.model || null
-  const liveModels = payloads.modelsPresent ? normalizeModelsResponse(payloads.models) : []
-  const models = profile ? mergeBundledModels(profile, liveModels) : []
-  const liveEntry = modelId ? equivalentModel(modelId, liveModels) : null
-  const descriptor = payloads.endpoints ? normalizeEndpointsResponse(payloads.endpoints) : null
+  const liveModels = payloads.modelsPresent
+    ? normalizeModelsResponse(payloads.models, profile?.kind)
+    : []
+  const models = profile
+    ? mergeBundledModels(profile, liveModels).filter((model) => model.nanogpt?.available !== false)
+    : []
+  const liveEntry = modelId
+    ? profile?.kind === 'nanogpt'
+      ? (nanoGptModelEntry(modelId, liveModels) ?? null)
+      : equivalentModel(modelId, liveModels)
+    : null
+  const descriptor = payloads.endpoints
+    ? normalizeEndpointsResponse(payloads.endpoints, profile?.kind)
+    : null
   const endpoints = descriptor?.endpoints ?? []
   const endpointDiscoveryEnabled =
-    !!profile && !!modelId && profile.kind === 'openrouter' && profile.supportsEndpointsApi
+    !!profile && !!modelId && isRouterKind(profile.kind) && profile.supportsEndpointsApi
   const modelAvailable = resolveModelAvailability({
     profile,
     modelId,
@@ -127,7 +139,7 @@ export function projectModelCatalog(input: {
 }
 
 function mergeBundledModels(profile: ConnectionProfile, live: ModelListEntry[]): ModelListEntry[] {
-  if (profile.kind === 'openrouter') return live
+  if (isRouterKind(profile.kind)) return live
   const bundled = listBundledEntries(profile.kind)
   if (bundled.length === 0) return live
   const liveById = new Map(live.map((model) => [model.id, model]))
@@ -231,6 +243,8 @@ function resolveModelAvailability(input: {
 }): boolean | null {
   const { profile, modelId, modelsCachePresent, liveEntry } = input
   if (!profile || !modelId) return null
+  if (profile.kind === 'nanogpt')
+    return modelsCachePresent ? liveEntry?.nanogpt?.available === true : null
   if (profile.kind !== 'openrouter') {
     if (liveEntry) return true
     if (equivalentModel(modelId, listBundledEntries(profile.kind))) return true
@@ -247,6 +261,7 @@ function resolveRequestCapability(input: {
   modelAvailable: boolean | null
 }): CapabilityDescriptor | undefined {
   const { profile, modelId, endpointDiscoveryEnabled, liveEntry, modelAvailable } = input
+  if (profile?.kind === 'nanogpt' && liveEntry) return nanoGptCatalogCapability(liveEntry)
   if (!profile || !modelId || endpointDiscoveryEnabled) return undefined
   if (profile.kind === 'llama-server' && modelAvailable === false) return undefined
   const merged: CapabilityDescriptor = { ...resolveBundledCapability(profile, modelId) }

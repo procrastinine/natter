@@ -52,6 +52,7 @@ const REASONING_SOURCE_GROUP_INDEX_KEYS = ['choiceIndex', 'outputIndex', 'candid
 const REASONING_PRODUCER_BRIDGES: ReadonlySet<ReasoningProducerBridge> = new Set([
   'inline',
   'openrouter',
+  'nanogpt',
   'openai-direct',
   'azure-openai',
   'anthropic-direct',
