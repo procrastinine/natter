@@ -79,6 +79,16 @@ export const productionAsyncOwnershipReviews = Object.freeze([
     'The detached call is total at its local UI boundary.',
   ),
   proof(
+    'src/ui/chat/MessageInfo.tsx#<anonymous>|detached-promise|fnv1a32:4696c458|1',
+    '<Button disabled={busy} onClick={() => void lookup()}>',
+    [
+      at('src/ui/chat/MessageInfo.tsx', 243, '} catch (error) {', 'error-owner'),
+      at('src/ui/chat/MessageInfo.tsx', 246, 'setBusy(false)', 'non-throwing-finalizer'),
+    ],
+    'The charge button invokes the local lookup, which awaits the provider operation inside its try block.',
+    'The catch displays the lookup error and the finally block releases the button busy state.',
+  ),
+  proof(
     'src/store/browser-active-branch-spine.ts#resolveConversationOpenReceipt|detached-promise|fnv1a32:f26a5897|1',
     'void Promise.allSettled(ownedLegs)',
     [

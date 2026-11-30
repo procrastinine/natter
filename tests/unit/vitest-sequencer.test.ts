@@ -1,5 +1,7 @@
-import { relative, resolve, sep } from 'node:path'
-import { describe, expect, it } from 'vitest'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join, relative, resolve, sep } from 'node:path'
+import { afterEach, describe, expect, it } from 'vitest'
 import { BaseSequencer, type TestSpecification, type Vitest } from 'vitest/node'
 import { GlobalTestSequencer } from '../../scripts/vitest-sequencer.mjs'
 
@@ -13,28 +15,36 @@ interface Entry {
   isolate?: boolean
 }
 
+const fixtureRoots = new Set<string>()
+
+afterEach(() => {
+  for (const root of fixtureRoots) rmSync(root, { recursive: true, force: true })
+  fixtureRoots.clear()
+})
+
 function fixture(entries: readonly Entry[]) {
-  const root = resolve('test-root')
-  const byKey = new Map(entries.map((entry) => [`${entry.project}:${entry.file}`, entry]))
-  const files = entries.map((entry) => ({
-    moduleId: resolve(root, entry.file),
-    project: {
-      name: entry.project,
-      config: { isolate: entry.isolate ?? true, sequence: { groupOrder: entry.groupOrder ?? 0 } },
-    },
-  })) as unknown as TestSpecification[]
+  const root = mkdtempSync(join(tmpdir(), 'natter-vitest-sequencer-'))
+  fixtureRoots.add(root)
+  const files = entries.map((entry) => {
+    const moduleId = resolve(root, entry.file)
+    if (entry.size !== undefined) writeFileSync(moduleId, Buffer.alloc(entry.size))
+    return {
+      moduleId,
+      project: {
+        name: entry.project,
+        config: { isolate: entry.isolate ?? true, sequence: { groupOrder: entry.groupOrder ?? 0 } },
+      },
+    }
+  }) as unknown as TestSpecification[]
+  const bySpecification = new Map(files.map((spec, index) => [spec, entries[index]]))
   const context = {
     config: { root, shard: { index: 1, count: 2 } },
     cache: {
-      getFileTestResults(key: string) {
-        const entry = byKey.get(key)
+      getTestSpecificationResult(spec: TestSpecification) {
+        const entry = bySpecification.get(spec)
         return entry?.duration === undefined
           ? undefined
           : { duration: entry.duration, failed: entry.failed ?? false }
-      },
-      getFileStats(key: string) {
-        const size = byKey.get(key)?.size
-        return size === undefined ? undefined : { size }
       },
     },
   } as unknown as Vitest

@@ -1,21 +1,23 @@
+import { stat } from 'node:fs/promises'
 import { relative, sep } from 'node:path'
 import { BaseSequencer } from 'vitest/node'
 
 export class GlobalTestSequencer extends BaseSequencer {
   async sort(files) {
-    const ranked = files.map((spec) => {
-      const path = relative(this.ctx.config.root, spec.moduleId).split(sep).join('/')
-      const key = `${spec.project.name}:${path}`
-      const result = this.ctx.cache.getFileTestResults(key)
-      return {
-        spec,
-        key,
-        category: result ? (result.failed ? 0 : 2) : 1,
-        result,
-        stats: this.ctx.cache.getFileStats(key),
-      }
-    })
-    // Project-name priority delays long tooling work until application tests finish.
+    const ranked = await Promise.all(
+      files.map(async (spec) => {
+        const path = relative(this.ctx.config.root, spec.moduleId).split(sep).join('/')
+        const result = this.ctx.cache.getTestSpecificationResult(spec)
+        const size = result ? undefined : (await stat(spec.moduleId).catch(() => undefined))?.size
+        return {
+          spec,
+          key: `${spec.project.name}:${path}`,
+          category: result ? (result.failed ? 0 : 2) : 1,
+          result,
+          size,
+        }
+      }),
+    )
     // Separate cache categories avoid non-transitive duration/size comparisons.
     ranked.sort((a, b) => {
       const group =
@@ -30,10 +32,10 @@ export class GlobalTestSequencer extends BaseSequencer {
       let priority
       if (a.category !== 1) {
         priority = b.result.duration - a.result.duration
-      } else if (!a.stats || !b.stats) {
-        priority = Number(Boolean(a.stats)) - Number(Boolean(b.stats))
+      } else if (a.size === undefined || b.size === undefined) {
+        priority = Number(a.size !== undefined) - Number(b.size !== undefined)
       } else {
-        priority = b.stats.size - a.stats.size
+        priority = b.size - a.size
       }
       return priority || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0)
     })
